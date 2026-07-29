@@ -780,6 +780,7 @@ class GeometryGenerator:
             else handle_file
         )
         self._meshy_adapter = meshy_adapter
+        self.tripo_proxy_url = self.settings.TRIPO_PROXY_URL
         self._owns_http_client = http_client is None
         if http_client is None:
             timeout = httpx.Timeout(
@@ -796,6 +797,7 @@ class GeometryGenerator:
                     max_keepalive_connections=10,
                 ),
                 headers={"User-Agent": "Furniture-WebAR-Geometry/1.0"},
+                proxy=self.tripo_proxy_url,
             )
         else:
             self._http_client = http_client
@@ -935,19 +937,61 @@ class GeometryGenerator:
         provider: str,
         method: str,
         url: str,
+        retry_transient: Optional[bool] = None,
         **kwargs: Any
     ) -> Dict[str, Any]:
-        try:
-            response = await self._http_client.request(method, url, **kwargs)
-        except httpx.TimeoutException as exc:
-            raise ProviderRequestError(
-                provider, "request timed out"
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise ProviderRequestError(
-                provider, "HTTP transport failed: {0}".format(type(exc).__name__)
-            ) from exc
+        normalized_method = method.strip().upper()
+        allow_transient_retry = (
+            normalized_method in ("GET", "HEAD", "OPTIONS")
+            if retry_transient is None
+            else retry_transient
+        )
+        maximum_attempts = self.settings.TRIPO3D_MAX_ATTEMPTS
+        response = None  # type: Optional[httpx.Response]
+        for attempt in range(1, maximum_attempts + 1):
+            try:
+                response = await self._http_client.request(
+                    normalized_method, url, **kwargs
+                )
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if allow_transient_retry and attempt < maximum_attempts:
+                    await self._wait_before_provider_retry(
+                        provider=provider,
+                        attempt=attempt,
+                        reason=type(exc).__name__,
+                    )
+                    continue
+                if isinstance(exc, httpx.TimeoutException):
+                    raise ProviderRequestError(
+                        provider, "request timed out"
+                    ) from exc
+                raise ProviderRequestError(
+                    provider,
+                    "HTTP transport failed: {0}".format(type(exc).__name__),
+                ) from exc
 
+            retryable_status = response.status_code == 429 or (
+                allow_transient_retry
+                and response.status_code in (408, 425, 500, 502, 503, 504)
+            )
+            if (
+                not response.is_success
+                and retryable_status
+                and attempt < maximum_attempts
+            ):
+                await self._wait_before_provider_retry(
+                    provider=provider,
+                    attempt=attempt,
+                    reason="HTTP {0}".format(response.status_code),
+                    retry_after=response.headers.get("Retry-After"),
+                )
+                continue
+            break
+
+        if response is None:
+            raise ProviderRequestError(
+                provider, "provider request failed without a response"
+            )
         if not response.is_success:
             raise ProviderRequestError(
                 provider,
@@ -970,6 +1014,35 @@ class GeometryGenerator:
             )
         return payload
 
+    async def _wait_before_provider_retry(
+        self,
+        provider: str,
+        attempt: int,
+        reason: str,
+        retry_after: Optional[str] = None,
+    ) -> None:
+        delay = self.settings.TRIPO3D_RETRY_BASE_SECONDS * (
+            2.0 ** max(0, attempt - 1)
+        )
+        if retry_after:
+            try:
+                delay = max(delay, float(retry_after))
+            except ValueError:
+                pass
+        delay = min(delay, 30.0)
+        LOGGER.warning(
+            "Transient provider request failure; retrying",
+            extra={
+                "event": "geometry_provider_retry",
+                "provider": provider,
+                "attempt": attempt,
+                "next_attempt": attempt + 1,
+                "reason": reason,
+                "delay_seconds": delay,
+            },
+        )
+        await asyncio.sleep(delay)
+
     @staticmethod
     def _require_data_string(
         provider: str, payload: Dict[str, Any], field_name: str
@@ -988,17 +1061,45 @@ class GeometryGenerator:
         parsed_url = urlparse(url)
         if parsed_url.scheme not in ("https", "http") or not parsed_url.netloc:
             raise ProviderRequestError(provider, "provider returned an invalid model URL")
-        try:
-            response = await self._http_client.get(url)
-        except httpx.TimeoutException as exc:
+        response = None  # type: Optional[httpx.Response]
+        maximum_attempts = self.settings.TRIPO3D_MAX_ATTEMPTS
+        for attempt in range(1, maximum_attempts + 1):
+            try:
+                response = await self._http_client.get(url)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt < maximum_attempts:
+                    await self._wait_before_provider_retry(
+                        provider=provider,
+                        attempt=attempt,
+                        reason=type(exc).__name__,
+                    )
+                    continue
+                if isinstance(exc, httpx.TimeoutException):
+                    raise ProviderRequestError(
+                        provider, "model download timed out"
+                    ) from exc
+                raise ProviderRequestError(
+                    provider,
+                    "model download transport failed: {0}".format(
+                        type(exc).__name__
+                    ),
+                ) from exc
+            if (
+                response.status_code in (408, 425, 429, 500, 502, 503, 504)
+                and attempt < maximum_attempts
+            ):
+                await self._wait_before_provider_retry(
+                    provider=provider,
+                    attempt=attempt,
+                    reason="HTTP {0}".format(response.status_code),
+                    retry_after=response.headers.get("Retry-After"),
+                )
+                continue
+            break
+        if response is None:
             raise ProviderRequestError(
-                provider, "model download timed out"
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise ProviderRequestError(
-                provider,
-                "model download transport failed: {0}".format(type(exc).__name__),
-            ) from exc
+                provider, "model download failed without a response"
+            )
         if not response.is_success:
             raise ProviderRequestError(
                 provider,
@@ -1024,6 +1125,7 @@ class GeometryGenerator:
             "{0}/upload/sts".format(self.settings.TRIPO3D_BASE_URL),
             headers=headers,
             files={"file": ("source.{0}".format(image_type), image_bytes, media_type)},
+            retry_transient=True,
         )
         image_token = self._require_data_string(
             TRIPO_PROVIDER, upload_payload, "image_token"
@@ -1034,6 +1136,7 @@ class GeometryGenerator:
             "POST",
             "{0}/task".format(self.settings.TRIPO3D_BASE_URL),
             headers=headers,
+            retry_transient=False,
             json={
                 "type": "image_to_model",
                 "model_version": self.settings.TRIPO3D_MODEL_VERSION,

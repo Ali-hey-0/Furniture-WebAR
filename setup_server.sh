@@ -1,0 +1,419 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env.production"
+COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.prod.yml"
+DNS_DROP_IN="/etc/systemd/resolved.conf.d/99-arcore-anti-sanction-dns.conf"
+DOCKER_DAEMON_CONFIG="/etc/docker/daemon.json"
+
+log() {
+  printf '[ARCore OAT] %s\n' "$*"
+}
+
+fail() {
+  printf '[ARCore OAT] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+env_value() {
+  local key="$1"
+  sed -n "s/^${key}=//p" "${ENV_FILE}" | tail -n 1 | tr -d '\r'
+}
+
+require_secret_value() {
+  local key="$1"
+  local value
+  value="$(env_value "${key}")"
+  if [[ -z "${value}" || "${value}" == *CHANGE_ME* ]]; then
+    fail "${key} must be configured in .env.production"
+  fi
+}
+
+replace_env_value() {
+  local key="$1"
+  local value="$2"
+  python3 - "${ENV_FILE}" "${key}" "${value}" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+key = sys.argv[2]
+value = sys.argv[3]
+lines = path.read_text(encoding="utf-8").splitlines()
+replacement = "{0}={1}".format(key, value)
+for index, line in enumerate(lines):
+    if line.startswith("{0}=".format(key)):
+        lines[index] = replacement
+        break
+else:
+    lines.append(replacement)
+path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+}
+
+restore_dns() {
+  log "Removing the ARCore systemd-resolved DNS drop-in"
+  rm -f "${DNS_DROP_IN}"
+  if [[ -f "${DOCKER_DAEMON_CONFIG}.arcore-backup" ]]; then
+    cp "${DOCKER_DAEMON_CONFIG}.arcore-backup" "${DOCKER_DAEMON_CONFIG}"
+  elif [[ -f "${DOCKER_DAEMON_CONFIG}" ]]; then
+    python3 - "${DOCKER_DAEMON_CONFIG}" <<'PY'
+from pathlib import Path
+import json
+import sys
+
+path = Path(sys.argv[1])
+payload = json.loads(path.read_text(encoding="utf-8"))
+payload.pop("dns", None)
+path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+PY
+  fi
+  systemctl restart systemd-resolved
+  if systemctl is-active --quiet docker; then
+    systemctl restart docker
+  fi
+  log "DNS configuration restored"
+}
+
+if [[ "${EUID}" -ne 0 ]]; then
+  fail "run this script as root: sudo bash setup_server.sh"
+fi
+
+if [[ "${1:-}" == "--restore-dns" ]]; then
+  restore_dns
+  exit 0
+fi
+
+[[ -f /etc/os-release ]] || fail "unable to identify the operating system"
+# shellcheck disable=SC1091
+source /etc/os-release
+[[ "${ID:-}" == "ubuntu" ]] || fail "this bootstrap supports Ubuntu only"
+[[ "${VERSION_ID:-}" == "22.04" ]] || fail "Ubuntu 22.04 is required"
+
+if [[ ! -f "${ENV_FILE}" ]]; then
+  cp "${SCRIPT_DIR}/.env.production.example" "${ENV_FILE}"
+  chmod 600 "${ENV_FILE}"
+  fail ".env.production was created from the template; fill it and rerun"
+fi
+chmod 600 "${ENV_FILE}"
+
+for key in \
+  API_DOMAIN \
+  AR_DOMAIN \
+  ASSETS_DOMAIN \
+  CERTBOT_EMAIL \
+  PUBLIC_IPV4 \
+  TRIPO3D_API_KEY \
+  S3_ENDPOINT_URL \
+  S3_ACCESS_KEY_ID \
+  S3_SECRET_ACCESS_KEY \
+  S3_BUCKET_NAME; do
+  require_secret_value "${key}"
+done
+
+if [[ "$(env_value MAX_BLENDER_WORKERS)" != "1" ]]; then
+  fail "MAX_BLENDER_WORKERS must be exactly 1 on the 4 vCPU / 8 GB OAT host"
+fi
+
+if [[ "$(env_value BLENDER_WORKER_TOKEN)" == *CHANGE_ME* || -z "$(env_value BLENDER_WORKER_TOKEN)" ]]; then
+  replace_env_value "BLENDER_WORKER_TOKEN" "$(
+    python3 -c 'import secrets; print(secrets.token_hex(32))'
+  )"
+  log "Generated a private Blender worker token"
+fi
+
+S3_ENDPOINT_URL_VALUE="$(env_value S3_ENDPOINT_URL)"
+S3_ENDPOINT_HOST_DERIVED="$(
+  python3 - "${S3_ENDPOINT_URL_VALUE}" <<'PY'
+from urllib.parse import urlsplit
+import sys
+
+parsed = urlsplit(sys.argv[1])
+if parsed.scheme != "https" or not parsed.hostname:
+    raise SystemExit("S3_ENDPOINT_URL must be an HTTPS URL")
+print(parsed.hostname)
+PY
+)"
+if [[ "$(env_value S3_ENDPOINT_HOST)" != "${S3_ENDPOINT_HOST_DERIVED}" ]]; then
+  replace_env_value "S3_ENDPOINT_HOST" "${S3_ENDPOINT_HOST_DERIVED}"
+  log "Derived S3_ENDPOINT_HOST from S3_ENDPOINT_URL"
+fi
+
+DNS_PRIMARY="$(env_value ANTI_SANCTION_DNS_PRIMARY)"
+DNS_SECONDARY="$(env_value ANTI_SANCTION_DNS_SECONDARY)"
+[[ -n "${DNS_PRIMARY}" && -n "${DNS_SECONDARY}" ]] || \
+  fail "both anti-sanction DNS addresses must be configured"
+
+log "Configuring persistent systemd-resolved anti-sanction DNS"
+install -d -m 0755 /etc/systemd/resolved.conf.d
+install -m 0644 /dev/null "${DNS_DROP_IN}"
+printf '%s\n' \
+  '[Resolve]' \
+  "DNS=${DNS_PRIMARY} ${DNS_SECONDARY}" \
+  'Domains=~.' \
+  'DNSSEC=no' \
+  'DNSOverTLS=no' > "${DNS_DROP_IN}"
+ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+systemctl enable --now systemd-resolved
+systemctl restart systemd-resolved
+resolvectl flush-caches
+
+log "Updating Ubuntu packages and installing host prerequisites"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install --no-install-recommends -y \
+  ca-certificates \
+  certbot \
+  curl \
+  dnsutils \
+  gnupg \
+  openssl \
+  python3 \
+  ufw
+
+if ! command -v docker >/dev/null 2>&1 || \
+  ! docker compose version >/dev/null 2>&1; then
+  log "Installing Docker Engine/Compose from Docker's apt repository"
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+    -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  cat > /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: ${UBUNTU_CODENAME:-jammy}
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+  apt-get update
+  if ! command -v docker >/dev/null 2>&1; then
+    apt-get install --no-install-recommends -y \
+      docker-ce \
+      docker-ce-cli \
+      containerd.io \
+      docker-buildx-plugin \
+      docker-compose-plugin
+  else
+    apt-get install --no-install-recommends -y \
+      docker-buildx-plugin \
+      docker-compose-plugin
+  fi
+fi
+
+log "Applying the DNS pair to the Docker daemon"
+install -d -m 0755 /etc/docker
+if [[ -f "${DOCKER_DAEMON_CONFIG}" && ! -f "${DOCKER_DAEMON_CONFIG}.arcore-backup" ]]; then
+  cp "${DOCKER_DAEMON_CONFIG}" "${DOCKER_DAEMON_CONFIG}.arcore-backup"
+fi
+python3 - "${DOCKER_DAEMON_CONFIG}" "${DNS_PRIMARY}" "${DNS_SECONDARY}" <<'PY'
+from pathlib import Path
+import json
+import sys
+
+path = Path(sys.argv[1])
+if path.exists() and path.read_text(encoding="utf-8").strip():
+    payload = json.loads(path.read_text(encoding="utf-8"))
+else:
+    payload = {}
+payload["dns"] = [sys.argv[2], sys.argv[3]]
+temporary_path = path.with_suffix(".tmp")
+temporary_path.write_text(
+    json.dumps(payload, indent=2, sort_keys=True) + "\n",
+    encoding="utf-8",
+)
+temporary_path.replace(path)
+PY
+systemctl enable --now docker
+systemctl restart docker
+
+log "Validating external DNS and provider reachability"
+resolvectl query registry-1.docker.io >/dev/null
+resolvectl query api.tripo3d.ai >/dev/null
+curl --connect-timeout 15 --max-time 30 --silent --show-error \
+  --output /dev/null https://api.tripo3d.ai/v2/openapi/
+curl --connect-timeout 15 --max-time 30 --silent --show-error \
+  --output /dev/null "${S3_ENDPOINT_URL_VALUE}/"
+
+PUBLIC_IPV4="$(env_value PUBLIC_IPV4)"
+DNS_PROPAGATION_TIMEOUT_SECONDS="$(env_value DNS_PROPAGATION_TIMEOUT_SECONDS)"
+DNS_POLL_INTERVAL_SECONDS="$(env_value DNS_POLL_INTERVAL_SECONDS)"
+DNS_PROPAGATION_TIMEOUT_SECONDS="${DNS_PROPAGATION_TIMEOUT_SECONDS:-900}"
+DNS_POLL_INTERVAL_SECONDS="${DNS_POLL_INTERVAL_SECONDS:-10}"
+[[ "${DNS_PROPAGATION_TIMEOUT_SECONDS}" =~ ^[0-9]+$ ]] || \
+  fail "DNS_PROPAGATION_TIMEOUT_SECONDS must be an integer"
+[[ "${DNS_POLL_INTERVAL_SECONDS}" =~ ^[0-9]+$ ]] || \
+  fail "DNS_POLL_INTERVAL_SECONDS must be an integer"
+
+wait_for_dns_records() {
+  local deadline=$((SECONDS + DNS_PROPAGATION_TIMEOUT_SECONDS))
+  local unresolved
+  local domain_key
+  local domain
+  while true; do
+    unresolved=""
+    for domain_key in API_DOMAIN AR_DOMAIN ASSETS_DOMAIN; do
+      domain="$(env_value "${domain_key}")"
+      if ! dig +short A "${domain}" | grep -Fxq "${PUBLIC_IPV4}"; then
+        unresolved="${unresolved} ${domain}"
+      fi
+    done
+    if [[ -z "${unresolved// /}" ]]; then
+      log "All WebAR A records resolve to ${PUBLIC_IPV4}"
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      fail "DNS propagation timed out; unresolved:${unresolved}"
+    fi
+    log "Waiting for DNS propagation; unresolved:${unresolved}; retrying in ${DNS_POLL_INTERVAL_SECONDS}s"
+    sleep "${DNS_POLL_INTERVAL_SECONDS}"
+  done
+}
+
+wait_for_dns_records
+
+log "Configuring the host firewall"
+ufw allow OpenSSH
+ufw allow 'Nginx Full'
+ufw --force enable
+
+CERT_NAME="$(env_value CERTBOT_CERT_NAME)"
+API_DOMAIN="$(env_value API_DOMAIN)"
+AR_DOMAIN="$(env_value AR_DOMAIN)"
+ASSETS_DOMAIN="$(env_value ASSETS_DOMAIN)"
+CERTBOT_EMAIL="$(env_value CERTBOT_EMAIL)"
+if [[ ! -f "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" ]]; then
+  log "Issuing a Let's Encrypt certificate for all WebAR origins"
+  docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" stop nginx \
+    >/dev/null 2>&1 || true
+  certificate_issued=0
+  for cert_attempt in 1 2 3 4; do
+    if certbot certonly \
+      --standalone \
+      --http-01-port 80 \
+      --preferred-challenges http-01 \
+      --non-interactive \
+      --agree-tos \
+      --no-eff-email \
+      --keep-until-expiring \
+      --expand \
+      --cert-name "${CERT_NAME}" \
+      --email "${CERTBOT_EMAIL}" \
+      -d "${API_DOMAIN}" \
+      -d "${AR_DOMAIN}" \
+      -d "${ASSETS_DOMAIN}"; then
+      certificate_issued=1
+      break
+    fi
+    if [[ "${cert_attempt}" -lt 4 ]]; then
+      retry_delay=$((cert_attempt * 30))
+      log "Certbot attempt ${cert_attempt} failed; rechecking DNS and retrying in ${retry_delay}s"
+      wait_for_dns_records
+      sleep "${retry_delay}"
+    fi
+  done
+  [[ "${certificate_issued}" -eq 1 ]] || \
+    fail "Let's Encrypt issuance failed after four attempts"
+fi
+
+install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh <<EOF
+#!/usr/bin/env sh
+cd '${SCRIPT_DIR}'
+docker compose --env-file '${ENV_FILE}' -f '${COMPOSE_FILE}' exec -T nginx nginx -s reload
+EOF
+chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh
+systemctl enable --now certbot.timer
+
+log "Validating and building the production Compose stack"
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" config --quiet
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" pull nginx
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
+  run --rm --no-deps nginx nginx -t
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" build --pull
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --remove-orphans
+
+OAT_PROBE_KEY="oat/bootstrap-header-probe.glb"
+log "Verifying authenticated write access to Liara Object Storage"
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
+  exec -T -e OAT_PROBE_KEY="${OAT_PROBE_KEY}" backend python - <<'PY'
+import asyncio
+import os
+
+from app.config import Settings
+from app.services.geometry_service import build_minimal_triangle_glb
+from app.services.storage_service import StorageService
+
+
+async def main():
+    service = StorageService(settings=Settings())
+    try:
+        url = await service.upload_bytes(
+            build_minimal_triangle_glb(),
+            os.environ["OAT_PROBE_KEY"],
+            "model/gltf-binary",
+        )
+        if not url.startswith("https://"):
+            raise RuntimeError("storage probe did not return an HTTPS URL")
+    finally:
+        await service.aclose()
+
+
+asyncio.run(main())
+PY
+
+log "Waiting for the public API health endpoint"
+health_ready=0
+for _ in $(seq 1 30); do
+  if curl --fail --silent --show-error \
+    "https://${API_DOMAIN}/health" >/dev/null; then
+    health_ready=1
+    break
+  fi
+  sleep 2
+done
+[[ "${health_ready}" -eq 1 ]] || fail "public API health check did not pass"
+
+log "Checking WebAR MIME and CORS headers"
+GLB_HEADERS="$(
+  curl --fail --silent --show-error --head \
+    "https://${ASSETS_DOMAIN}/${OAT_PROBE_KEY}"
+)"
+grep -Eiq '^content-type:[[:space:]]*model/gltf-binary' <<<"${GLB_HEADERS}" || \
+  fail "GLB MIME header is missing"
+grep -Eiq '^access-control-allow-origin:[[:space:]]*\*' <<<"${GLB_HEADERS}" || \
+  fail "asset CORS header is missing"
+
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
+  exec -T -e OAT_PROBE_KEY="${OAT_PROBE_KEY}" backend python - <<'PY'
+import asyncio
+import os
+
+from app.config import Settings
+from app.services.storage_service import StorageService
+
+
+async def main():
+    service = StorageService(settings=Settings())
+    try:
+        client = service._create_s3_client()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            None,
+            lambda: client.delete_object(
+                Bucket=service.settings.R2_BUCKET_NAME,
+                Key=os.environ["OAT_PROBE_KEY"],
+            ),
+        )
+    finally:
+        await service.aclose()
+
+
+asyncio.run(main())
+PY
+
+log "Deployment completed successfully"
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" ps
+printf '\nRun the SKU benchmark with:\n'
+printf 'python3 scripts/benchmark_skus.py --csv benchmark/skus.csv --api-url https://%s\n' "${API_DOMAIN}"

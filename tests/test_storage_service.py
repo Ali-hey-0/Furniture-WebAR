@@ -235,15 +235,18 @@ def test_generic_s3_environment_aliases_support_parspack(
     monkeypatch.setenv("S3_BUCKET_NAME", "product-assets")
     monkeypatch.setenv("S3_PUBLIC_BASE_URL", "https://assets.example.test")
     monkeypatch.setenv("S3_REGION", "us-east-1")
+    monkeypatch.setenv("S3_ADDRESSING_STYLE", "path")
     settings = Settings(
         _env_file=None,
         LOCAL_STORAGE_DIR=str(tmp_path),
     )
     client = RecordingS3Client()
     client_factory = Mock(return_value=client)
+    config_factory = Mock(side_effect=lambda **kwargs: kwargs)
     service = StorageService(
         settings=settings,
         s3_client_factory=client_factory,
+        botocore_config_factory=config_factory,
     )
 
     url = asyncio.run(
@@ -257,3 +260,6 @@ def test_generic_s3_environment_aliases_support_parspack(
     assert settings.R2_BUCKET_NAME == "product-assets"
     assert url == "https://assets.example.test/models/ready/model.glb"
     assert client_factory.call_args.kwargs["region_name"] == "us-east-1"
+    assert client_factory.call_args.kwargs["config"]["s3"] == {
+        "addressing_style": "path"
+    }

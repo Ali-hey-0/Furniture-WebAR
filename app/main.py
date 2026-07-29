@@ -135,7 +135,13 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                 try:
                     await material_bake_service.aclose()
                 finally:
-                    await geometry_generator.aclose()
+                    try:
+                        await ar_export_service.aclose()
+                    finally:
+                        try:
+                            await blender_pipeline.aclose()
+                        finally:
+                            await geometry_generator.aclose()
 
 
 app = FastAPI(

@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     TRIPO3D_FACE_LIMIT: int = Field(default=20000, ge=100, le=150000)
     TRIPO3D_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
     TRIPO3D_MAX_POLL_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
+    TRIPO3D_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)
+    TRIPO3D_RETRY_BASE_SECONDS: float = Field(
+        default=1.0, gt=0.0, le=30.0
+    )
+    TRIPO_PROXY_URL: Optional[str] = None
 
     MESHY_API_KEY: Optional[SecretStr] = None
     MESHY_BASE_URL: str = "https://api.meshy.ai/openapi/v1"
@@ -85,6 +90,9 @@ class Settings(BaseSettings):
     BLENDER_PROCESS_TIMEOUT_SECONDS: float = Field(
         default=30.0, gt=0.0, le=900.0
     )
+    MAX_BLENDER_WORKERS: int = Field(default=1, ge=1, le=1)
+    BLENDER_WORKER_URL: Optional[str] = None
+    BLENDER_WORKER_TOKEN: Optional[SecretStr] = None
     BLENDER_LEG_HEIGHT_RATIO: float = Field(default=0.225, ge=0.20, le=0.25)
     BLENDER_TARGET_TRIANGLES: int = Field(
         default=50_000, ge=1_000, le=149_000
@@ -145,6 +153,7 @@ class Settings(BaseSettings):
         env=["S3_PUBLIC_BASE_URL", "R2_PUBLIC_BASE_URL"],
     )
     S3_REGION: str = "auto"
+    S3_ADDRESSING_STYLE: str = "auto"
     R2_PRESIGNED_URL_EXPIRY_SECONDS: int = Field(
         default=3600, ge=60, le=604800
     )
@@ -282,6 +291,15 @@ class Settings(BaseSettings):
             raise ValueError("S3_REGION must not be empty")
         return normalized
 
+    @validator("S3_ADDRESSING_STYLE")
+    def validate_s3_addressing_style(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("auto", "path", "virtual"):
+            raise ValueError(
+                "S3_ADDRESSING_STYLE must be auto, path, or virtual"
+            )
+        return normalized
+
     @validator("HUGGINGFACE_SPACE_ID")
     def validate_huggingface_space_id(cls, value: str) -> str:
         normalized = value.strip().rstrip("/")
@@ -350,6 +368,51 @@ class Settings(BaseSettings):
             return None
         if not normalized.startswith(("https://", "http://")):
             raise ValueError("storage URL must use HTTP or HTTPS")
+        return normalized
+
+    @validator("BLENDER_WORKER_URL")
+    def validate_optional_blender_worker_url(
+        cls, value: Optional[str]
+    ) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip().rstrip("/")
+        if not normalized:
+            return None
+        parsed = urlsplit(normalized)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "BLENDER_WORKER_URL must be an HTTP(S) service URL"
+            )
+        return normalized
+
+    @validator("TRIPO_PROXY_URL")
+    def validate_optional_tripo_proxy_url(
+        cls, value: Optional[str]
+    ) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        parsed = urlsplit(normalized)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "TRIPO_PROXY_URL must be an HTTP(S) proxy URL without a path"
+            )
         return normalized
 
     @validator("LOCAL_STORAGE_BASE_URL")

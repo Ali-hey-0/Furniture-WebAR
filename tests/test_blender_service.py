@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Tuple
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -173,6 +174,51 @@ def test_missing_blender_binary_raises_when_fallback_disabled() -> None:
 
     with pytest.raises(BlenderProcessingError, match="not found"):
         asyncio.run(scenario())
+
+
+def test_remote_blender_worker_returns_valid_glb_with_private_token() -> None:
+    input_glb = build_minimal_triangle_glb()
+    observed = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["url"] = str(request.url)
+        observed["token"] = request.headers.get("x-internal-token")
+        observed["content_type"] = request.headers.get("content-type")
+        observed["body"] = request.content
+        return httpx.Response(
+            200,
+            content=input_glb,
+            headers={"content-type": "model/gltf-binary"},
+        )
+
+    async def scenario() -> bytes:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            service = BlenderPipelineService(
+                settings=_settings(
+                    BLENDER_WORKER_URL="http://blender-worker:8010",
+                    BLENDER_WORKER_TOKEN="worker-secret",
+                    MAX_BLENDER_WORKERS=1,
+                ),
+                http_client=client,
+            )
+            return await service.process_glb(input_glb)
+
+    result = asyncio.run(scenario())
+
+    assert result == input_glb
+    assert observed == {
+        "url": "http://blender-worker:8010/process",
+        "token": "worker-secret",
+        "content_type": "model/gltf-binary",
+        "body": input_glb,
+    }
+
+
+def test_blender_worker_concurrency_is_strictly_one() -> None:
+    with pytest.raises(ValueError, match="less than or equal to 1"):
+        _settings(MAX_BLENDER_WORKERS=2)
 
 
 def test_nonzero_blender_exit_raises_diagnostic_service_error() -> None:

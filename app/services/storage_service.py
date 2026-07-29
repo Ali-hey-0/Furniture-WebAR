@@ -216,6 +216,11 @@ class StorageService:
             if config_factory is not None:
                 client_kwargs["config"] = config_factory(
                     signature_version="s3v4",
+                    s3={
+                        "addressing_style": (
+                            self.settings.S3_ADDRESSING_STYLE
+                        )
+                    },
                     retries={
                         "max_attempts": 3,
                         "mode": "standard",

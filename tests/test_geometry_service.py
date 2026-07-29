@@ -7,6 +7,7 @@ import mimetypes
 import struct
 from pathlib import Path
 from typing import Any, Dict
+from unittest.mock import patch
 
 import httpx
 import numpy as np
@@ -45,6 +46,7 @@ def _settings(**overrides: Any) -> Settings:
         "FALLBACK_TO_MOCK": True,
         "TRIPO3D_POLL_INTERVAL_SECONDS": 0.001,
         "TRIPO3D_MAX_POLL_SECONDS": 1.0,
+        "TRIPO3D_RETRY_BASE_SECONDS": 0.001,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -76,6 +78,29 @@ def test_fallback_fixture_is_scaled_and_zoned_furniture() -> None:
         mesh["primitives"][0]["mode"] == 4
         for mesh in document["meshes"]
     )
+
+
+def test_tripo_proxy_url_is_forwarded_to_httpx_client() -> None:
+    observed = {}  # type: Dict[str, Any]
+
+    class AsyncClientStub:
+        def __init__(self, **kwargs: Any) -> None:
+            observed.update(kwargs)
+
+        async def aclose(self) -> None:
+            return None
+
+    with patch(
+        "app.services.geometry_service.httpx.AsyncClient",
+        new=AsyncClientStub,
+    ):
+        GeometryGenerator(
+            settings=_settings(
+                TRIPO_PROXY_URL="https://proxy.example:8443"
+            )
+        )
+
+    assert observed["proxy"] == "https://proxy.example:8443"
 
 
 def test_fallback_geometry_reports_exact_metric_extents() -> None:
@@ -493,6 +518,101 @@ def test_failed_tripo_request_returns_local_fallback_when_enabled() -> None:
 
     assert result == FALLBACK_GLB_PATH.read_bytes()
     validate_glb(result)
+
+
+def test_tripo_upload_retries_transient_failures_before_success() -> None:
+    generated_glb = build_minimal_triangle_glb()
+    upload_attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal upload_attempts
+        if request.url.path.endswith("/upload/sts"):
+            upload_attempts += 1
+            if upload_attempts < 3:
+                return httpx.Response(
+                    503,
+                    json={"message": "temporary edge failure"},
+                )
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"image_token": "retry-token"}},
+            )
+        if request.method == "POST" and request.url.path.endswith("/task"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"task_id": "retry-task"}},
+            )
+        if request.url.path.endswith("/task/retry-task"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "status": "success",
+                        "output": {
+                            "model": "https://cdn.example/retry.glb"
+                        },
+                    },
+                },
+            )
+        if request.url == httpx.URL("https://cdn.example/retry.glb"):
+            return httpx.Response(200, content=generated_glb)
+        return httpx.Response(404)
+
+    async def scenario() -> bytes:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            generator = GeometryGenerator(
+                settings=_settings(
+                    TRIPO3D_API_KEY="tripo-test-key",
+                    TRIPO3D_MAX_ATTEMPTS=3,
+                ),
+                http_client=client,
+            )
+            return await generator.generate_mesh_from_image(_png_bytes())
+
+    result = asyncio.run(scenario())
+
+    assert result == generated_glb
+    assert upload_attempts == 3
+
+
+def test_tripo_task_creation_does_not_retry_ambiguous_server_error() -> None:
+    task_attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal task_attempts
+        if request.url.path.endswith("/upload/sts"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"image_token": "image-token"}},
+            )
+        if request.method == "POST" and request.url.path.endswith("/task"):
+            task_attempts += 1
+            return httpx.Response(
+                503,
+                json={"message": "ambiguous upstream failure"},
+            )
+        return httpx.Response(404)
+
+    async def scenario() -> bytes:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            generator = GeometryGenerator(
+                settings=_settings(
+                    TRIPO3D_API_KEY="tripo-test-key",
+                    TRIPO3D_MAX_ATTEMPTS=3,
+                ),
+                http_client=client,
+            )
+            return await generator.generate_mesh_from_image(_png_bytes())
+
+    result = asyncio.run(scenario())
+
+    assert result == FALLBACK_GLB_PATH.read_bytes()
+    assert task_attempts == 1
 
 
 def test_geometry_failover_uses_meshy_after_tripo_failure() -> None:

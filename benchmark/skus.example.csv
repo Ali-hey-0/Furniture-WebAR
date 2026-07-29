@@ -1,0 +1,11 @@
+sku_id,image_path,length_cm,width_cm,height_cm,material_category
+sofa-001,images/sofa-001.jpg,220,94,86,fabric
+sofa-002,images/sofa-002.jpg,205,91,84,fabric
+sofa-003,images/sofa-003.jpg,235,98,88,leather
+sofa-004,images/sofa-004.jpg,190,89,82,fabric
+sofa-005,images/sofa-005.jpg,245,101,90,leather
+chair-006,images/chair-006.jpg,88,82,96,fabric
+chair-007,images/chair-007.jpg,92,85,99,leather
+sofa-008,images/sofa-008.jpg,215,93,85,fabric
+sofa-009,images/sofa-009.jpg,225,96,87,fabric
+sofa-010,images/sofa-010.jpg,200,90,83,leather

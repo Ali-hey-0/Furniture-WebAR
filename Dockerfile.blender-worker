@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1.7
+ARG BLENDER_VERSION=4.2.23
+ARG BLENDER_SHA256=bea0eb3146be13eae6225409a117b215184f41b7f79e799f97cb3abb8f6dc404
+
+FROM debian:bookworm-slim AS blender
+ARG BLENDER_VERSION
+ARG BLENDER_SHA256
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ca-certificates curl xz-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl --fail --location --retry 5 --retry-delay 2 \
+      --output /tmp/blender.tar.xz \
+      "https://download.blender.org/release/Blender4.2/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+    && echo "${BLENDER_SHA256}  /tmp/blender.tar.xz" | sha256sum --check - \
+    && mkdir -p /opt/blender \
+    && tar --extract --xz --file /tmp/blender.tar.xz \
+      --strip-components=1 --directory /opt/blender \
+    && rm /tmp/blender.tar.xz
+
+FROM python:3.9.23-slim-bookworm AS wheels
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+WORKDIR /build
+COPY requirements.txt .
+RUN python -m pip install --upgrade pip wheel \
+    && python -m pip wheel --wheel-dir=/wheels -r requirements.txt
+
+FROM python:3.9.23-slim-bookworm AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ENVIRONMENT=production \
+    PATH=/opt/blender:/usr/local/bin:/usr/bin:/bin \
+    BLENDER_EXECUTABLE_PATH=/opt/blender/blender \
+    MAX_BLENDER_WORKERS=1 \
+    HOME=/tmp/blender-home \
+    XDG_CACHE_HOME=/tmp/blender-cache \
+    XDG_CONFIG_HOME=/tmp/blender-config
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+      libegl1 \
+      libgl1 \
+      libglib2.0-0 \
+      libgomp1 \
+      libice6 \
+      libsm6 \
+      libx11-6 \
+      libxext6 \
+      libxfixes3 \
+      libxi6 \
+      libxkbcommon0 \
+      libxrender1 \
+      libxxf86vm1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10002 blender \
+    && useradd --system --uid 10002 --gid blender --home-dir /app blender
+
+COPY --from=blender /opt/blender /opt/blender
+COPY --from=wheels /wheels /wheels
+RUN python -m pip install /wheels/* \
+    && rm -rf /wheels
+
+WORKDIR /app
+COPY --chown=blender:blender app ./app
+COPY --chown=blender:blender calibrate_a4.py pbr_pipeline.py ./
+
+USER blender
+EXPOSE 8010
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=3)"
+
+CMD ["uvicorn", "app.services.blender_worker_app:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1", "--no-access-log"]

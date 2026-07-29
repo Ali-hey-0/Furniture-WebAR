@@ -1,0 +1,196 @@
+name: arcore-webar-oat
+
+x-common-security: &common-security
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    env_file:
+      - ${PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      ENVIRONMENT: production
+      BLENDER_WORKER_URL: http://blender-worker:8010
+      MAX_BLENDER_WORKERS: "1"
+      STORAGE_BACKEND: s3
+      LOCAL_STORAGE_DIR: app/storage
+      LOCAL_STORAGE_BASE_URL: https://${API_DOMAIN}/static
+    expose:
+      - "8000"
+    volumes:
+      - type: volume
+        source: local_storage
+        target: /app/app/storage
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    depends_on:
+      blender-worker:
+        condition: service_healthy
+    networks:
+      - app
+      - blender_private
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.25"
+          memory: 2G
+    <<: *common-security
+
+  blender-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.blender-worker
+      args:
+        BLENDER_VERSION: ${BLENDER_VERSION:-4.2.23}
+        BLENDER_SHA256: ${BLENDER_SHA256:-bea0eb3146be13eae6225409a117b215184f41b7f79e799f97cb3abb8f6dc404}
+    env_file:
+      - ${PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      ENVIRONMENT: production
+      BLENDER_WORKER_URL: ""
+      BLENDER_EXECUTABLE_PATH: /opt/blender/blender
+      BLENDER_FALLBACK_ON_MISSING: "false"
+      USDZ_FALLBACK_ON_FAILURE: "false"
+      MAX_BLENDER_WORKERS: "1"
+      HOME: /tmp/blender-home
+      XDG_CACHE_HOME: /tmp/blender-cache
+      XDG_CONFIG_HOME: /tmp/blender-config
+    expose:
+      - "8010"
+    networks:
+      - blender_private
+    tmpfs:
+      - /tmp:size=2g,mode=1777
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=3)
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    stop_grace_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.25"
+          memory: 4G
+    <<: *common-security
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: https://${API_DOMAIN}
+        NEXT_PUBLIC_ASSET_URL: https://${ASSETS_DOMAIN}
+        NEXT_PUBLIC_MANIFEST_API_URL: https://${API_DOMAIN}
+        NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN: https://${AR_DOMAIN}
+        NEXT_PUBLIC_PIPELINE_JOBS_API_URL: https://${API_DOMAIN}/api/v1/pipeline/jobs
+        NEXT_PUBLIC_AR_BAKE_API_URL: https://${API_DOMAIN}/api/v1/ar/bake-configured-asset
+    environment:
+      NODE_ENV: production
+      PIPELINE_API_URL: http://backend:8000/api/v1/pipeline/process
+      PIPELINE_JOBS_API_URL: http://backend:8000/api/v1/pipeline/jobs
+      AR_EXPORT_API_URL: http://backend:8000/api/v1/ar/export-usdz
+      AR_BAKE_API_URL: http://backend:8000/api/v1/ar/bake-configured-asset
+      MOBILE_VIEWER_ORIGIN: https://${AR_DOMAIN}
+    expose:
+      - "3000"
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - app
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 768M
+    <<: *common-security
+
+  nginx:
+    image: nginx:1.28-alpine
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+      AR_DOMAIN: ${AR_DOMAIN}
+      ASSETS_DOMAIN: ${ASSETS_DOMAIN}
+      CERTBOT_CERT_NAME: ${CERTBOT_CERT_NAME}
+      S3_ENDPOINT_HOST: ${S3_ENDPOINT_HOST}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - type: bind
+        source: ./nginx.conf
+        target: /etc/nginx/templates/default.conf.template
+        read_only: true
+      - type: bind
+        source: /etc/letsencrypt
+        target: /etc/letsencrypt
+        read_only: true
+      - type: bind
+        source: ./deploy/certbot/www
+        target: /var/www/certbot
+        read_only: true
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    networks:
+      - app
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q --spider http://127.0.0.1/healthz || exit 1
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  local_storage:
+
+networks:
+  app:
+  blender_private:
+    internal: true

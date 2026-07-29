@@ -1,4 +1,7 @@
 .env
+.env.*
+!.env.example
+!.env.production.example
 .pytest_cache/
 .ruff_cache/
 __pycache__/
@@ -15,3 +18,7 @@ frontend/tsconfig.tsbuildinfo
 
 .DS_Store
 Thumbs.db
+
+deploy/certbot/www/*
+!deploy/certbot/www/.gitkeep
+reports/oat-benchmark-*

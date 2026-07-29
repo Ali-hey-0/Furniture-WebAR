@@ -524,3 +524,65 @@ Test coverage added for exact 2.20 x 1.28 x 0.94 metre output, bottom-centre
 grounding, invalid dimensions, independent tolerance QA, warning behavior,
 pipeline metadata, `/api/v1/products`, frontend upload propagation, and strict
 manifest parsing.
+
+## Liara OAT production profile
+
+The OAT deployment profile now targets Ubuntu 22.04 on a 4 vCPU / 8 GB Liara
+VPS with Liara S3-compatible Object Storage:
+
+- `docker-compose.prod.yml` isolates FastAPI, Next.js, Nginx, and a private
+  Blender worker.
+- `MAX_BLENDER_WORKERS` is schema-limited to exactly `1`.
+- zoning and product-specific USDZ export both execute through the same
+  authenticated Blender worker and shared single-process semaphore.
+- the Blender image pins Blender `4.2.23` and verifies the official archive
+  SHA-256 during the build.
+- Nginx terminates Let's Encrypt TLS for `api`, `ar`, and `assets`, forces the
+  GLB/USDZ MIME contracts, permits range requests, and adds wildcard asset
+  CORS.
+- `.env.production.example` exposes the Liara S3 endpoint, provider, domain,
+  timeout, retry, and worker isolation settings without committing secrets.
+- `setup_server.sh` installs a reversible `systemd-resolved` DNS drop-in,
+  applies Docker daemon DNS, installs Docker/Certbot, validates A records,
+  tests Nginx configuration, deploys the stack, and checks public headers.
+- Tripo upload, polling, and model download requests use bounded timeouts and
+  exponential retry for transient failures. Task creation avoids unsafe
+  generic retries that could create duplicate billable generation jobs.
+- `scripts/benchmark_skus.py` runs 10-20 SKUs sequentially, polls asynchronous
+  jobs, verifies HTTPS/MIME/CORS and payload gates, tracks fallback rate, and
+  emits JSON/CSV acceptance evidence.
+
+OAT intentionally disables USDZ fixture fallback. A failed export must fail
+the product job instead of presenting a different furniture model to iOS
+users. Geometry fallback remains enabled for operational continuity but is
+explicitly measured by the benchmark and cannot satisfy the default 80%
+primary-Tripo acceptance gate.
+
+The complete operator runbook is `docs/LIARA_OAT_DEPLOYMENT.md`.
+
+### `.ir` and restricted egress hardening
+
+The production template now uses `api.yourdomain.ir`, `ar.yourdomain.ir`,
+and `assets.yourdomain.ir`. The bootstrap waits for all three A records to
+resolve to the VPS IP (configurable 15-minute timeout) and retries Let's
+Encrypt HTTP-01 issuance four times with DNS rechecks. Tripo egress accepts
+an optional `TRIPO_PROXY_URL` HTTP(S) CONNECT proxy; blank means direct
+egress. This handles a provider-side Iran egress block without changing
+application code, but it does not bypass provider policy by itself.
+
+### Liara OAT verification
+
+```text
+Backend pytest:                 171/171 passed
+Frontend Vitest:                 56/56 passed
+TypeScript strict compilation:   0 errors
+Python Ruff:                     passed
+Production Compose render:       passed
+Ubuntu bootstrap shell syntax:   passed
+Nginx container preflight:       enforced by setup_server.sh
+```
+
+Docker Desktop was not running on the Windows development host, so the local
+Nginx container was not started. The server bootstrap executes
+`nginx -t` after the certificate exists and before application images are
+built or the public stack is started.

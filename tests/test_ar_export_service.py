@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -63,6 +64,47 @@ def test_blender_usdz_argument_parser() -> None:
 
     assert arguments.input == Path("source.glb")
     assert arguments.output == Path("model.usdz")
+
+
+def test_remote_usdz_worker_returns_product_specific_package() -> None:
+    observed = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["url"] = str(request.url)
+        observed["token"] = request.headers.get("x-internal-token")
+        observed["body"] = request.content
+        return httpx.Response(
+            200,
+            content=FALLBACK_USDZ.read_bytes(),
+            headers={
+                "content-type": "model/vnd.usdz+zip",
+                "x-ar-fallback": "false",
+            },
+        )
+
+    async def scenario() -> ARExportResult:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as client:
+            service = ARExportService(
+                settings=_settings(
+                    BLENDER_WORKER_URL="http://blender-worker:8010",
+                    BLENDER_WORKER_TOKEN="worker-secret",
+                    USDZ_FALLBACK_ON_FAILURE=False,
+                ),
+                http_client=client,
+            )
+            return await service.export_glb(FALLBACK_GLB.read_bytes())
+
+    result = asyncio.run(scenario())
+
+    assert result.fallback_used is False
+    assert result.data == FALLBACK_USDZ.read_bytes()
+    assert observed == {
+        "url": "http://blender-worker:8010/export-usdz",
+        "token": "worker-secret",
+        "body": FALLBACK_GLB.read_bytes(),
+    }
 
 
 class ARExporterStub:

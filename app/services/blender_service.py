@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+import httpx
+
 from app.config import Settings
 from app.services.geometry_service import validate_glb
 
@@ -32,6 +34,7 @@ class BlenderPipelineService:
         settings: Optional[Settings] = None,
         process_timeout_seconds: Optional[float] = None,
         script_path: Optional[Path] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
     ) -> None:
         self.settings = settings or Settings()
         configured_executable = (
@@ -65,6 +68,49 @@ class BlenderPipelineService:
                     self.script_path
                 )
             )
+        self.worker_url = self.settings.BLENDER_WORKER_URL
+        self._worker_token = self._secret_value(
+            self.settings.BLENDER_WORKER_TOKEN
+        )
+        self._worker_semaphore = asyncio.Semaphore(
+            self.settings.MAX_BLENDER_WORKERS
+        )
+        self._owns_http_client = (
+            http_client is None and self.worker_url is not None
+        )
+        if http_client is None and self.worker_url is not None:
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    connect=self.settings.HTTP_CONNECT_TIMEOUT_SECONDS,
+                    read=self.process_timeout_seconds + 15.0,
+                    write=self.settings.HTTP_REQUEST_TIMEOUT_SECONDS,
+                    pool=self.settings.HTTP_CONNECT_TIMEOUT_SECONDS,
+                ),
+                follow_redirects=False,
+                limits=httpx.Limits(
+                    max_connections=self.settings.MAX_BLENDER_WORKERS,
+                    max_keepalive_connections=self.settings.MAX_BLENDER_WORKERS,
+                ),
+                headers={"User-Agent": "ARCore-Blender-Client/1.0"},
+            )
+        else:
+            self._http_client = http_client
+
+    @staticmethod
+    def _secret_value(secret: Any) -> Optional[str]:
+        if secret is None:
+            return None
+        if hasattr(secret, "get_secret_value"):
+            value = str(secret.get_secret_value()).strip()
+        else:
+            value = str(secret).strip()
+        return value or None
+
+    async def aclose(self) -> None:
+        """Close the internal worker HTTP pool, when one was created."""
+
+        if self._owns_http_client and self._http_client is not None:
+            await self._http_client.aclose()
 
     @staticmethod
     def _decode_process_output(output: bytes, maximum_characters: int = 4000) -> str:
@@ -110,14 +156,59 @@ class BlenderPipelineService:
                 extra={"event": "blender_process_kill_timeout"},
             )
 
-    async def process_glb(self, input_glb_bytes: bytes) -> bytes:
-        """Return a normalized zoned GLB or pass through when Blender is absent."""
+    async def _process_remote(self, input_glb_bytes: bytes) -> bytes:
+        if self.worker_url is None:
+            raise BlenderProcessingError("Blender worker URL is not configured")
+        if self._http_client is None:
+            raise BlenderProcessingError(
+                "Blender worker HTTP client is not initialized"
+            )
+        headers = {"Content-Type": "model/gltf-binary"}
+        if self._worker_token is not None:
+            headers["X-Internal-Token"] = self._worker_token
+        try:
+            response = await self._http_client.post(
+                "{0}/process".format(self.worker_url),
+                content=input_glb_bytes,
+                headers=headers,
+            )
+        except httpx.TimeoutException as exc:
+            raise BlenderProcessTimeoutError(
+                "Blender worker exceeded the configured request deadline"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise BlenderProcessingError(
+                "Blender worker transport failed: {0}".format(
+                    type(exc).__name__
+                )
+            ) from exc
 
-        if not isinstance(input_glb_bytes, bytes):
-            raise TypeError("input_glb_bytes must be bytes")
-        validate_glb(
-            input_glb_bytes, self.settings.MAX_GENERATED_GLB_BYTES
-        )
+        if response.status_code == 504:
+            raise BlenderProcessTimeoutError(
+                "Blender worker reported a processing timeout"
+            )
+        if not response.is_success:
+            diagnostic = response.text.strip()[:500]
+            raise BlenderProcessingError(
+                "Blender worker returned HTTP {0}: {1}".format(
+                    response.status_code,
+                    diagnostic or "no diagnostic output",
+                )
+            )
+        output_glb_bytes = bytes(response.content)
+        try:
+            validate_glb(
+                output_glb_bytes,
+                self.settings.MAX_GENERATED_GLB_BYTES,
+            )
+        except ValueError as exc:
+            raise BlenderProcessingError(
+                "Blender worker returned an invalid GLB: {0}".format(exc)
+            ) from exc
+        return output_glb_bytes
+
+    async def _process_local(self, input_glb_bytes: bytes) -> bytes:
+        """Run one local Blender process and return a validated GLB."""
 
         with tempfile.TemporaryDirectory(prefix="webar-blender-") as temporary_dir:
             temporary_path = Path(temporary_dir)
@@ -216,6 +307,19 @@ class BlenderPipelineService:
                 },
             )
             return output_glb_bytes
+
+    async def process_glb(self, input_glb_bytes: bytes) -> bytes:
+        """Return a normalized GLB through a strictly bounded worker slot."""
+
+        if not isinstance(input_glb_bytes, bytes):
+            raise TypeError("input_glb_bytes must be bytes")
+        validate_glb(
+            input_glb_bytes, self.settings.MAX_GENERATED_GLB_BYTES
+        )
+        async with self._worker_semaphore:
+            if self.worker_url is not None:
+                return await self._process_remote(input_glb_bytes)
+            return await self._process_local(input_glb_bytes)
 
 
 __all__ = [
