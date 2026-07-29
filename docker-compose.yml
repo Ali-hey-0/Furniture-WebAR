@@ -1,0 +1,85 @@
+name: arcore-webar
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: production
+      FALLBACK_TO_MOCK: "true"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      LOCAL_STORAGE_DIR: app/storage
+      LOCAL_STORAGE_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000/static}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-auto}
+    ports:
+      - "8000:8000"
+    volumes:
+      - type: bind
+        source: ./app/storage
+        target: /app/app/storage
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+        NEXT_PUBLIC_ASSET_URL: ${NEXT_PUBLIC_ASSET_URL:-}
+        NEXT_PUBLIC_MANIFEST_API_URL: ${NEXT_PUBLIC_MANIFEST_API_URL:-}
+        NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN: ${NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN:-}
+        NEXT_PUBLIC_PIPELINE_JOBS_API_URL: ${NEXT_PUBLIC_PIPELINE_JOBS_API_URL:-}
+        NEXT_PUBLIC_AR_BAKE_API_URL: ${NEXT_PUBLIC_AR_BAKE_API_URL:-}
+    environment:
+      PIPELINE_API_URL: http://backend:8000/api/v1/pipeline/process
+      PIPELINE_JOBS_API_URL: http://backend:8000/api/v1/pipeline/jobs
+      AR_EXPORT_API_URL: http://backend:8000/api/v1/ar/export-usdz
+      AR_BAKE_API_URL: http://backend:8000/api/v1/ar/bake-configured-asset
+      MOBILE_VIEWER_ORIGIN: ${MOBILE_VIEWER_ORIGIN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  gateway:
+    image: caddy:2.10-alpine
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-localhost}
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - type: bind
+        source: ./Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

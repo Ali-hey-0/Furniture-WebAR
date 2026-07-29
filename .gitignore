@@ -1,0 +1,17 @@
+.env
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.log
+
+app/storage/*
+!app/storage/.gitkeep
+
+frontend/.next/
+frontend/coverage/
+frontend/node_modules/
+frontend/tsconfig.tsbuildinfo
+
+.DS_Store
+Thumbs.db

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs><filter id="n"><feTurbulence baseFrequency="0.1 0.38" numOctaves="2" seed="12"/><feBlend in="SourceGraphic" mode="soft-light"/></filter></defs>
+  <rect width="256" height="256" fill="#405d50"/>
+  <rect width="256" height="256" fill="#587265" filter="url(#n)" opacity=".24"/>
+</svg>

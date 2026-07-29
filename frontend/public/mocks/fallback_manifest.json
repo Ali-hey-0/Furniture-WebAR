@@ -1,0 +1,30 @@
+{
+  "model_id": "offline-fallback-sofa",
+  "geometry_url": "/mocks/fallback_sofa.glb",
+  "usdz_url": "/mocks/fallback_sofa.usdz",
+  "dimensions": {
+    "width_m": 2.2,
+    "height_m": 1.28,
+    "depth_m": 0.94
+  },
+  "geometry_provenance": {
+    "provider": "local-fallback",
+    "fallback_used": true,
+    "source_count": 1,
+    "provider_errors": []
+  },
+  "zones": {
+    "zone_body": {
+      "albedo_url": "/materials/terracotta/albedo.png",
+      "normal_url": "/materials/common/normal.png",
+      "orm_url": "/materials/terracotta/orm.png"
+    },
+    "zone_legs": {
+      "albedo_url": "/materials/walnut/albedo.png",
+      "normal_url": "/materials/common/normal.png",
+      "orm_url": "/materials/walnut/orm.png"
+    }
+  },
+  "payload_size_mb": 0.02,
+  "qa_passed": true
+}

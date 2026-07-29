@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+FROM python:3.9.23-slim-bookworm AS wheels
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /build
+COPY requirements.txt .
+RUN python -m pip install --upgrade pip wheel \
+    && python -m pip wheel --wheel-dir=/wheels -r requirements.txt
+
+FROM python:3.9.23-slim-bookworm AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ENVIRONMENT=production \
+    FALLBACK_TO_MOCK=true \
+    LOCAL_STORAGE_DIR=app/storage \
+    LOCAL_STORAGE_BASE_URL=http://localhost:8000/static
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 arcore \
+    && useradd --system --uid 10001 --gid arcore --home-dir /app arcore
+
+COPY --from=wheels /wheels /wheels
+RUN python -m pip install /wheels/* \
+    && rm -rf /wheels
+
+WORKDIR /app
+COPY --chown=arcore:arcore app ./app
+COPY --chown=arcore:arcore calibrate_a4.py pbr_pipeline.py ./
+RUN mkdir -p /app/app/storage \
+    && chown -R arcore:arcore /app/app/storage
+
+USER arcore
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+
+# The Phase 2 job registry is process-local. Run one worker until a shared
+# queue/registry (Redis or a database) is provisioned for horizontal scaling.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log"]

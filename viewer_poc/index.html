@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101416">
+  <title>Furniture PBR Swap Testbed</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #101416;
+      color: #eff6f3;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 20% 10%, rgba(94, 147, 126, 0.16), transparent 35%),
+        #101416;
+    }
+
+    #viewer {
+      position: fixed;
+      inset: 0;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .panel {
+      position: fixed;
+      z-index: 2;
+      top: 20px;
+      left: 20px;
+      width: min(370px, calc(100vw - 40px));
+      padding: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      background: rgba(17, 23, 25, 0.86);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
+      backdrop-filter: blur(18px);
+    }
+
+    .eyebrow {
+      margin: 0 0 6px;
+      color: #9bcbb9;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.25rem, 4vw, 1.75rem);
+      line-height: 1.1;
+    }
+
+    .summary {
+      margin: 9px 0 16px;
+      color: #b8c5c0;
+      font-size: 0.86rem;
+      line-height: 1.45;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 10px;
+    }
+
+    select,
+    button {
+      min-height: 42px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      font: inherit;
+    }
+
+    select {
+      width: 100%;
+      padding: 0 12px;
+      color: #edf7f3;
+      background: #20282a;
+    }
+
+    button {
+      padding: 0 16px;
+      color: #0d1b16;
+      font-weight: 750;
+      background: #9fe0c4;
+      cursor: pointer;
+      transition: transform 120ms ease, background 120ms ease;
+    }
+
+    button:hover {
+      background: #b4ecd4;
+      transform: translateY(-1px);
+    }
+
+    button:disabled {
+      cursor: wait;
+      opacity: 0.65;
+      transform: none;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .metric {
+      min-width: 0;
+      padding: 11px 12px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 11px;
+      background: rgba(255, 255, 255, 0.045);
+    }
+
+    .metric-label {
+      display: block;
+      margin-bottom: 3px;
+      color: #91a19b;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+    }
+
+    .metric-value {
+      display: block;
+      overflow: hidden;
+      font-size: 1rem;
+      font-variant-numeric: tabular-nums;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #swap-time[data-target="pass"] {
+      color: #8ee6b7;
+    }
+
+    #swap-time[data-target="fail"] {
+      color: #ffad9e;
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 13px;
+      color: #aebbb6;
+      font-size: 0.78rem;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      flex: 0 0 auto;
+      border-radius: 999px;
+      background: #d6aa60;
+      box-shadow: 0 0 12px currentColor;
+    }
+
+    .status[data-state="ready"] .status-dot {
+      background: #73d7a5;
+    }
+
+    .status[data-state="error"] .status-dot {
+      background: #f27777;
+    }
+
+    .hint {
+      position: fixed;
+      z-index: 2;
+      right: 20px;
+      bottom: 18px;
+      color: rgba(237, 247, 243, 0.62);
+      font-size: 0.72rem;
+      letter-spacing: 0.04em;
+      pointer-events: none;
+    }
+
+    @media (max-width: 600px) {
+      .panel {
+        top: 12px;
+        left: 12px;
+        width: calc(100vw - 24px);
+      }
+
+      .hint {
+        display: none;
+      }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main id="viewer" aria-label="Interactive 3D furniture material viewer"></main>
+
+  <section class="panel" aria-label="Material swap benchmark controls">
+    <p class="eyebrow">WebGL PBR Sandbox</p>
+    <h1>Zero-hitch material swap</h1>
+    <p class="summary">
+      Prewarmed texture pointers, stable shader defines, and packed glTF ORM channels.
+    </p>
+
+    <div class="controls">
+      <select id="material-preset" aria-label="Material preset">
+        <option value="fabric_blue">Blue weave · body</option>
+        <option value="fabric_warm">Warm weave · body</option>
+        <option value="wood_oak">Oak grain · legs</option>
+      </select>
+      <button id="swap-button" type="button" disabled>Swap</button>
+    </div>
+
+    <div class="metrics" aria-live="polite">
+      <div class="metric">
+        <span class="metric-label">Last swap</span>
+        <strong id="swap-time" class="metric-value">— ms</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Target</span>
+        <strong class="metric-value">&lt; 10.00 ms</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Zone</span>
+        <strong id="active-zone" class="metric-value">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric-label">Backend</span>
+        <strong id="renderer-backend" class="metric-value">WebGL</strong>
+      </div>
+    </div>
+
+    <div id="status" class="status" data-state="loading">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-text">Preloading GPU textures…</span>
+    </div>
+  </section>
+
+  <div class="hint">Drag to rotate · Wheel to zoom</div>
+
+  <script type="module">
+    import * as THREE from "three";
+
+    const SWAP_TARGET_MS = 10;
+    const ASSET_ROOT = "./assets";
+    const MATERIAL_PRESETS = Object.freeze({
+      fabric_blue: Object.freeze({
+        zone: "zone_body",
+        albedo: `${ASSET_ROOT}/fabric_blue_albedo.png`,
+        normal: `${ASSET_ROOT}/fabric_blue_normal.png`,
+        orm: `${ASSET_ROOT}/fabric_blue_orm.png`,
+      }),
+      fabric_warm: Object.freeze({
+        zone: "zone_body",
+        albedo: `${ASSET_ROOT}/fabric_warm_albedo.png`,
+        normal: `${ASSET_ROOT}/fabric_warm_normal.png`,
+        orm: `${ASSET_ROOT}/fabric_warm_orm.png`,
+      }),
+      wood_oak: Object.freeze({
+        zone: "zone_legs",
+        albedo: `${ASSET_ROOT}/wood_oak_albedo.png`,
+        normal: `${ASSET_ROOT}/wood_oak_normal.png`,
+        orm: `${ASSET_ROOT}/wood_oak_orm.png`,
+      }),
+    });
+
+    const viewerElement = document.querySelector("#viewer");
+    const presetElement = document.querySelector("#material-preset");
+    const swapButton = document.querySelector("#swap-button");
+    const swapTimeElement = document.querySelector("#swap-time");
+    const activeZoneElement = document.querySelector("#active-zone");
+    const statusElement = document.querySelector("#status");
+    const statusTextElement = document.querySelector("#status-text");
+    const backendElement = document.querySelector("#renderer-backend");
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101416);
+    scene.fog = new THREE.Fog(0x101416, 8, 18);
+
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+    camera.position.set(5.2, 3.5, 6.1);
+    camera.lookAt(0, 0.85, 0);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    viewerElement.appendChild(renderer.domElement);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.35);
+    scene.add(ambientLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff4df, 3.2);
+    keyLight.position.set(4, 7, 5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x91cdb9, 1.5);
+    rimLight.position.set(-5, 3, -4);
+    scene.add(rimLight);
+
+    function createPlaceholderTexture(r, g, b, colorSpace = THREE.NoColorSpace) {
+      const data = new Uint8Array([r, g, b, 255]);
+      const texture = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      texture.colorSpace = colorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      texture.wrapT = THREE.RepeatWrapping;
+      texture.channel = 0;
+      texture.needsUpdate = true;
+      renderer.initTexture(texture);
+      return texture;
+    }
+
+    const placeholderAlbedo = createPlaceholderTexture(132, 113, 98, THREE.SRGBColorSpace);
+    const placeholderNormal = createPlaceholderTexture(128, 128, 255);
+    const placeholderOrm = createPlaceholderTexture(255, 180, 0);
+
+    // Both materials are created once. Every map slot is populated before the
+    // first compile, so subsequent pointer swaps preserve shader program defines.
+    const bodyMaterial = new THREE.MeshStandardMaterial({
+      map: placeholderAlbedo,
+      normalMap: placeholderNormal,
+      aoMap: placeholderOrm,
+      roughnessMap: placeholderOrm,
+      metalnessMap: placeholderOrm,
+      roughness: 1,
+      metalness: 1,
+    });
+    const legsMaterial = new THREE.MeshStandardMaterial({
+      map: placeholderAlbedo,
+      normalMap: placeholderNormal,
+      aoMap: placeholderOrm,
+      roughnessMap: placeholderOrm,
+      metalnessMap: placeholderOrm,
+      roughness: 1,
+      metalness: 1,
+    });
+
+    const zoneMaterials = new Map([
+      ["zone_body", bodyMaterial],
+      ["zone_legs", legsMaterial],
+    ]);
+
+    const furniture = new THREE.Group();
+    furniture.name = "furniture_root";
+    furniture.rotation.y = -0.22;
+    scene.add(furniture);
+
+    const bodyGeometry = new THREE.BoxGeometry(3.5, 0.92, 1.55, 10, 4, 6);
+    const zoneBody = new THREE.Mesh(bodyGeometry, bodyMaterial);
+    zoneBody.name = "zone_body";
+    zoneBody.position.y = 1.12;
+    zoneBody.castShadow = true;
+    zoneBody.receiveShadow = true;
+    furniture.add(zoneBody);
+
+    const backGeometry = new THREE.BoxGeometry(3.5, 1.2, 0.38, 10, 6, 2);
+    const back = new THREE.Mesh(backGeometry, bodyMaterial);
+    back.name = "zone_body_back";
+    back.position.set(0, 1.92, -0.58);
+    back.rotation.x = -0.08;
+    back.castShadow = true;
+    furniture.add(back);
+
+    const legGeometry = new THREE.BoxGeometry(0.24, 0.72, 0.24, 2, 4, 2);
+    const zoneLegs = new THREE.InstancedMesh(legGeometry, legsMaterial, 4);
+    zoneLegs.name = "zone_legs";
+    zoneLegs.castShadow = true;
+    zoneLegs.receiveShadow = true;
+    const legTransform = new THREE.Object3D();
+    [
+      [-1.42, 0.38, -0.55],
+      [1.42, 0.38, -0.55],
+      [-1.42, 0.38, 0.55],
+      [1.42, 0.38, 0.55],
+    ].forEach(([x, y, z], index) => {
+      legTransform.position.set(x, y, z);
+      legTransform.updateMatrix();
+      zoneLegs.setMatrixAt(index, legTransform.matrix);
+    });
+    zoneLegs.instanceMatrix.needsUpdate = true;
+    furniture.add(zoneLegs);
+
+    const floorMaterial = new THREE.MeshStandardMaterial({
+      color: 0x222a2b,
+      roughness: 0.92,
+      metalness: 0,
+    });
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(6.5, 96), floorMaterial);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0.01;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const textureLoader = new THREE.TextureLoader();
+    const textureCache = new Map();
+
+    async function loadTexture(url, colorSpace) {
+      const cacheKey = `${url}|${colorSpace}`;
+      if (textureCache.has(cacheKey)) {
+        return textureCache.get(cacheKey);
+      }
+
+      const loadPromise = textureLoader.loadAsync(url).then((texture) => {
+        texture.name = url;
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.RepeatWrapping;
+        texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        texture.colorSpace = colorSpace;
+        texture.channel = 0;
+        texture.needsUpdate = true;
+        renderer.initTexture(texture);
+        return texture;
+      });
+      textureCache.set(cacheKey, loadPromise);
+      return loadPromise;
+    }
+
+    async function preloadPreset(preset) {
+      return Promise.all([
+        loadTexture(preset.albedo, THREE.SRGBColorSpace),
+        loadTexture(preset.normal, THREE.NoColorSpace),
+        loadTexture(preset.orm, THREE.NoColorSpace),
+      ]);
+    }
+
+    /**
+     * Swap cached PBR texture pointers without allocating a new material.
+     * Network and decode time are intentionally excluded from this CPU/GPU
+     * rebinding benchmark.
+     *
+     * @returns {Promise<number>} elapsed swap time in milliseconds
+     */
+    async function swapMaterialZone(zoneName, albedoUrl, normalUrl, ormUrl) {
+      const material = zoneMaterials.get(zoneName);
+      if (!material) {
+        throw new Error(`Unknown material zone: ${zoneName}`);
+      }
+
+      const [albedoTexture, normalTexture, ormTexture] = await Promise.all([
+        loadTexture(albedoUrl, THREE.SRGBColorSpace),
+        loadTexture(normalUrl, THREE.NoColorSpace),
+        loadTexture(ormUrl, THREE.NoColorSpace),
+      ]);
+
+      const startedAt = performance.now();
+
+      albedoTexture.needsUpdate = true;
+      normalTexture.needsUpdate = true;
+      ormTexture.needsUpdate = true;
+      ormTexture.channel = 0;
+
+      material.map = albedoTexture;
+      material.normalMap = normalTexture;
+      material.aoMap = ormTexture;
+      material.roughnessMap = ormTexture;
+      material.metalnessMap = ormTexture;
+
+      renderer.initTexture(albedoTexture);
+      renderer.initTexture(normalTexture);
+      renderer.initTexture(ormTexture);
+
+      const elapsedMilliseconds = performance.now() - startedAt;
+      renderer.render(scene, camera);
+      return elapsedMilliseconds;
+    }
+
+    window.swapMaterialZone = swapMaterialZone;
+    window.viewerReady = false;
+    window.lastSwapBenchmarkMs = null;
+
+    function renderSwapResult(zoneName, elapsedMilliseconds) {
+      window.lastSwapBenchmarkMs = elapsedMilliseconds;
+      swapTimeElement.textContent = `${elapsedMilliseconds.toFixed(3)} ms`;
+      swapTimeElement.dataset.target =
+        elapsedMilliseconds < SWAP_TARGET_MS ? "pass" : "fail";
+      activeZoneElement.textContent = zoneName;
+      statusElement.dataset.state = "ready";
+      statusTextElement.textContent =
+        elapsedMilliseconds < SWAP_TARGET_MS
+          ? "Swap completed inside target"
+          : "Swap completed; target exceeded";
+    }
+
+    async function runSelectedSwap() {
+      const preset = MATERIAL_PRESETS[presetElement.value];
+      if (!preset) {
+        return;
+      }
+      swapButton.disabled = true;
+      statusTextElement.textContent = "Swapping cached GPU textures…";
+      try {
+        const elapsed = await swapMaterialZone(
+          preset.zone,
+          preset.albedo,
+          preset.normal,
+          preset.orm,
+        );
+        renderSwapResult(preset.zone, elapsed);
+      } catch (error) {
+        console.error(error);
+        statusElement.dataset.state = "error";
+        statusTextElement.textContent = "Material swap failed";
+      } finally {
+        swapButton.disabled = false;
+      }
+    }
+
+    swapButton.addEventListener("click", runSelectedSwap);
+
+    let pointerActive = false;
+    let pointerX = 0;
+    renderer.domElement.addEventListener("pointerdown", (event) => {
+      pointerActive = true;
+      pointerX = event.clientX;
+      renderer.domElement.setPointerCapture(event.pointerId);
+    });
+    renderer.domElement.addEventListener("pointermove", (event) => {
+      if (!pointerActive) {
+        return;
+      }
+      const deltaX = event.clientX - pointerX;
+      pointerX = event.clientX;
+      furniture.rotation.y += deltaX * 0.008;
+    });
+    renderer.domElement.addEventListener("pointerup", (event) => {
+      pointerActive = false;
+      renderer.domElement.releasePointerCapture(event.pointerId);
+    });
+    renderer.domElement.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      camera.position.multiplyScalar(event.deltaY > 0 ? 1.06 : 0.94);
+      const distance = camera.position.length();
+      if (distance < 4.5 || distance > 12) {
+        camera.position.multiplyScalar(event.deltaY > 0 ? 0.94 : 1.06);
+      }
+      camera.lookAt(0, 0.9, 0);
+    }, { passive: false });
+
+    function resizeRenderer() {
+      const width = Math.max(1, viewerElement.clientWidth);
+      const height = Math.max(1, viewerElement.clientHeight);
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    }
+
+    window.addEventListener("resize", resizeRenderer);
+    resizeRenderer();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    async function initializeViewer() {
+      try {
+        await Promise.all(Object.values(MATERIAL_PRESETS).map(preloadPreset));
+        renderer.compile(scene, camera);
+
+        const [bodyElapsed, legsElapsed] = await Promise.all([
+          swapMaterialZone(
+            "zone_body",
+            MATERIAL_PRESETS.fabric_blue.albedo,
+            MATERIAL_PRESETS.fabric_blue.normal,
+            MATERIAL_PRESETS.fabric_blue.orm,
+          ),
+          swapMaterialZone(
+            "zone_legs",
+            MATERIAL_PRESETS.wood_oak.albedo,
+            MATERIAL_PRESETS.wood_oak.normal,
+            MATERIAL_PRESETS.wood_oak.orm,
+          ),
+        ]);
+        renderSwapResult("zone_body", bodyElapsed);
+        window.initialSwapBenchmarks = Object.freeze({
+          zone_body: bodyElapsed,
+          zone_legs: legsElapsed,
+        });
+        window.viewerReady = true;
+        document.documentElement.dataset.viewerReady = "true";
+        swapButton.disabled = false;
+        backendElement.textContent = renderer.capabilities.isWebGL2 ? "WebGL 2" : "WebGL 1";
+      } catch (error) {
+        console.error(error);
+        statusElement.dataset.state = "error";
+        statusTextElement.textContent = "Viewer initialization failed";
+        document.documentElement.dataset.viewerReady = "error";
+      }
+    }
+
+    initializeViewer();
+  </script>
+</body>
+</html>

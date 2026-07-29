@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs><filter id="wood"><feTurbulence type="fractalNoise" baseFrequency=".012 .18" numOctaves="3" seed="18"/><feColorMatrix values=".5 0 0 0 .18 .28 0 0 0 .08 .12 0 0 0 .03 0 0 0 1 0"/></filter></defs>
+  <rect width="256" height="256" fill="#624332"/>
+  <rect width="256" height="256" filter="url(#wood)" opacity=".55"/>
+</svg>
