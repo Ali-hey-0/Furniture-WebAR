@@ -1114,11 +1114,12 @@ class GeometryGenerator:
             ) from exc
         return model_bytes
 
-    async def _generate_with_tripo(
-        self, image_bytes: bytes, api_key: str
-    ) -> bytes:
+    async def _upload_tripo_image(
+        self,
+        image_bytes: bytes,
+        headers: Dict[str, str],
+    ) -> Tuple[str, str]:
         image_type, media_type = self._detect_image_type(image_bytes)
-        headers = {"Authorization": "Bearer {0}".format(api_key)}
         upload_payload = await self._request_json(
             TRIPO_PROVIDER,
             "POST",
@@ -1130,6 +1131,70 @@ class GeometryGenerator:
         image_token = self._require_data_string(
             TRIPO_PROVIDER, upload_payload, "image_token"
         )
+        return image_type, image_token
+
+    async def _generate_with_tripo_images(
+        self,
+        source_images: Sequence[bytes],
+        api_key: str,
+    ) -> bytes:
+        """Generate through Tripo's native single- or multiview contract.
+
+        Native multiview input is positional and must be supplied as
+        ``front, left, back, right``. Tripo requires a four-slot ``files``
+        array; missing optional views are represented by empty objects.
+        """
+
+        if not source_images:
+            raise ValueError("source_images must not be empty")
+        if len(source_images) > 4:
+            raise ValueError(
+                "Tripo multiview accepts at most four ordered views: "
+                "front, left, back, right"
+            )
+        headers = {"Authorization": "Bearer {0}".format(api_key)}
+        uploaded_files = []  # type: List[Dict[str, str]]
+        for image_bytes in source_images:
+            image_type, image_token = await self._upload_tripo_image(
+                image_bytes, headers
+            )
+            uploaded_files.append(
+                {
+                    "type": image_type,
+                    "file_token": image_token,
+                }
+            )
+
+        texture_enabled = bool(
+            self.settings.TRIPO3D_TEXTURE_ENABLED
+            or self.settings.TRIPO3D_PBR_ENABLED
+        )
+        task_request = {
+            "model_version": self.settings.TRIPO3D_MODEL_VERSION,
+            "face_limit": self.settings.TRIPO3D_FACE_LIMIT,
+            "texture": texture_enabled,
+            "pbr": self.settings.TRIPO3D_PBR_ENABLED,
+        }  # type: Dict[str, Any]
+        if texture_enabled:
+            task_request["texture_quality"] = (
+                self.settings.TRIPO3D_TEXTURE_QUALITY
+            )
+        if len(uploaded_files) == 1:
+            task_request.update(
+                {
+                    "type": "image_to_model",
+                    "file": uploaded_files[0],
+                }
+            )
+        else:
+            files = list(uploaded_files)
+            files.extend({} for _ in range(4 - len(files)))
+            task_request.update(
+                {
+                    "type": "multiview_to_model",
+                    "files": files,
+                }
+            )
 
         task_payload = await self._request_json(
             TRIPO_PROVIDER,
@@ -1137,18 +1202,7 @@ class GeometryGenerator:
             "{0}/task".format(self.settings.TRIPO3D_BASE_URL),
             headers=headers,
             retry_transient=False,
-            json={
-                "type": "image_to_model",
-                "model_version": self.settings.TRIPO3D_MODEL_VERSION,
-                "file": {
-                    "type": image_type,
-                    "file_token": image_token,
-                },
-                "face_limit": self.settings.TRIPO3D_FACE_LIMIT,
-                "texture": True,
-                "pbr": True,
-                "export_uv": True,
-            },
+            json=task_request,
         )
         task_id = self._require_data_string(
             TRIPO_PROVIDER, task_payload, "task_id"
@@ -1179,7 +1233,10 @@ class GeometryGenerator:
                     raise ProviderRequestError(
                         TRIPO_PROVIDER, "successful task is missing output"
                     )
-                model_url = output.get("model") or output.get("pbr_model")
+                if self.settings.TRIPO3D_PBR_ENABLED:
+                    model_url = output.get("pbr_model") or output.get("model")
+                else:
+                    model_url = output.get("model") or output.get("pbr_model")
                 if not isinstance(model_url, str) or not model_url.strip():
                     raise ProviderRequestError(
                         TRIPO_PROVIDER, "successful task has no model URL"
@@ -1208,6 +1265,13 @@ class GeometryGenerator:
             await asyncio.sleep(
                 min(self.settings.TRIPO3D_POLL_INTERVAL_SECONDS, remaining)
             )
+
+    async def _generate_with_tripo(
+        self, image_bytes: bytes, api_key: str
+    ) -> bytes:
+        """Backward-compatible Tripo single-image adapter."""
+
+        return await self._generate_with_tripo_images([image_bytes], api_key)
 
     @classmethod
     def _gradio_result_candidates(cls, result: Any) -> List[Any]:
@@ -1684,11 +1748,6 @@ class GeometryGenerator:
                 )
             self._detect_image_type(source_image)
 
-        provider_input = (
-            source_images[0]
-            if len(source_images) == 1
-            else self._compose_multiview_image(source_images)
-        )
         source_count = len(source_images)
         provider_errors = []  # type: List[str]
         tripo_api_key = self._secret_value(self.settings.TRIPO3D_API_KEY)
@@ -1701,8 +1760,8 @@ class GeometryGenerator:
 
         if tripo_api_key is not None:
             try:
-                model_bytes = await self._generate_with_tripo(
-                    provider_input, tripo_api_key
+                model_bytes = await self._generate_with_tripo_images(
+                    source_images, tripo_api_key
                 )
                 LOGGER.info(
                     "Geometry generated successfully",
@@ -1789,6 +1848,11 @@ class GeometryGenerator:
                 )
 
         if huggingface_token is not None:
+            provider_input = (
+                source_images[0]
+                if len(source_images) == 1
+                else self._compose_multiview_image(source_images)
+            )
             for space_id in self.settings.huggingface_space_ids:
                 try:
                     model_bytes = await self._generate_with_huggingface(

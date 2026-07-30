@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     TRIPO3D_BASE_URL: str = "https://api.tripo3d.ai/v2/openapi"
     TRIPO3D_MODEL_VERSION: str = "P1-20260311"
     TRIPO3D_FACE_LIMIT: int = Field(default=20000, ge=100, le=150000)
+    TRIPO3D_TEXTURE_ENABLED: bool = True
+    TRIPO3D_PBR_ENABLED: bool = True
+    TRIPO3D_TEXTURE_QUALITY: str = "standard"
     TRIPO3D_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
     TRIPO3D_MAX_POLL_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
     TRIPO3D_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)
@@ -323,6 +326,15 @@ class Settings(BaseSettings):
         normalized = value.strip()
         if not normalized:
             raise ValueError("MESHY_MODEL must not be empty")
+        return normalized
+
+    @validator("TRIPO3D_TEXTURE_QUALITY")
+    def validate_tripo_texture_quality(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("standard", "detailed", "extreme"):
+            raise ValueError(
+                "TRIPO3D_TEXTURE_QUALITY must be standard, detailed, or extreme"
+            )
         return normalized
 
     @validator("AR_BAKE_ALLOWED_ASSET_ORIGINS")

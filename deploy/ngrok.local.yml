@@ -1,0 +1,16 @@
+authtoken: 3HEF1qG2ZXLrQE9ZNdEwkY7nvjc_7Kr4Ae5aExf2tnkvKUbNT
+
+version: "2"
+
+# Run:
+#   ngrok start --all --config deploy/ngrok.local.yml
+#
+# Use the HTTPS frontend URL as NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN and the
+# HTTPS backend URL as NEXT_PUBLIC_ASSET_URL before starting Next.js.
+tunnels:
+  frontend:
+    proto: http
+    addr: 3000
+  backend:
+    proto: http
+    addr: 8000

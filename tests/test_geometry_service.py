@@ -165,7 +165,8 @@ def test_tripo_api_key_integration_flow_uses_upload_task_poll_and_download() -> 
             assert payload["face_limit"] == 20000
             assert payload["texture"] is True
             assert payload["pbr"] is True
-            assert payload["export_uv"] is True
+            assert payload["texture_quality"] == "standard"
+            assert "export_uv" not in payload
             return httpx.Response(
                 200,
                 json={"code": 0, "data": {"task_id": "task-1"}},
@@ -207,6 +208,126 @@ def test_tripo_api_key_integration_flow_uses_upload_task_poll_and_download() -> 
         "GET",
         "GET",
     ]
+
+
+def test_tripo_multiview_uses_native_four_slot_contract() -> None:
+    generated_glb = build_minimal_triangle_glb()
+    upload_count = 0
+    observed_task = {}  # type: Dict[str, Any]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal upload_count
+        if request.url.path.endswith("/upload/sts"):
+            upload_count += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"image_token": "image-token-{0}".format(upload_count)},
+                },
+            )
+        if request.method == "POST" and request.url.path.endswith("/task"):
+            observed_task.update(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"task_id": "multiview-task"}},
+            )
+        if request.url.path.endswith("/task/multiview-task"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "status": "success",
+                        "output": {
+                            "pbr_model": "https://cdn.example/multiview.glb"
+                        },
+                    },
+                },
+            )
+        if request.url == httpx.URL("https://cdn.example/multiview.glb"):
+            return httpx.Response(200, content=generated_glb)
+        return httpx.Response(404)
+
+    async def scenario() -> bytes:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            generator = GeometryGenerator(
+                settings=_settings(TRIPO3D_API_KEY="tripo-test-key"),
+                http_client=client,
+            )
+            return await generator.generate_mesh_from_images(
+                [_png_bytes(), _png_bytes(), _png_bytes()]
+            )
+
+    result = asyncio.run(scenario())
+
+    assert result == generated_glb
+    assert upload_count == 3
+    assert observed_task["type"] == "multiview_to_model"
+    assert len(observed_task["files"]) == 4
+    assert [
+        item.get("file_token") for item in observed_task["files"]
+    ] == [
+        "image-token-1",
+        "image-token-2",
+        "image-token-3",
+        None,
+    ]
+    assert observed_task["model_version"] == "P1-20260311"
+    assert observed_task["texture_quality"] == "standard"
+
+
+def test_tripo_geometry_only_disables_texture_and_pbr() -> None:
+    generated_glb = build_minimal_triangle_glb()
+    observed_task = {}  # type: Dict[str, Any]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/upload/sts"):
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"image_token": "image-token"}},
+            )
+        if request.method == "POST" and request.url.path.endswith("/task"):
+            observed_task.update(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"code": 0, "data": {"task_id": "geometry-task"}},
+            )
+        if request.url.path.endswith("/task/geometry-task"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "status": "success",
+                        "output": {"model": "https://cdn.example/geometry.glb"},
+                    },
+                },
+            )
+        if request.url == httpx.URL("https://cdn.example/geometry.glb"):
+            return httpx.Response(200, content=generated_glb)
+        return httpx.Response(404)
+
+    async def scenario() -> bytes:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            generator = GeometryGenerator(
+                settings=_settings(
+                    TRIPO3D_API_KEY="tripo-test-key",
+                    TRIPO3D_TEXTURE_ENABLED=False,
+                    TRIPO3D_PBR_ENABLED=False,
+                ),
+                http_client=client,
+            )
+            return await generator.generate_mesh_from_image(_png_bytes())
+
+    result = asyncio.run(scenario())
+
+    assert result == generated_glb
+    assert observed_task["texture"] is False
+    assert observed_task["pbr"] is False
+    assert "texture_quality" not in observed_task
 
 
 def test_glb_static_assets_use_model_mime_type() -> None:

@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 !.env.production.example
+!.env.local-oat.example
 .pytest_cache/
 .ruff_cache/
 __pycache__/
@@ -22,3 +23,5 @@ Thumbs.db
 deploy/certbot/www/*
 !deploy/certbot/www/.gitkeep
 reports/oat-benchmark-*
+artifacts/dry-run/
+test_assets/
