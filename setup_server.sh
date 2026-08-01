@@ -160,6 +160,18 @@ systemctl enable --now systemd-resolved
 systemctl restart systemd-resolved
 resolvectl flush-caches
 
+# Some VPS networks do not route the configured anti-sanction resolvers. Do
+# not let that make apt fail with an opaque "Temporary failure resolving";
+# preserve the provider resolver as a controlled fallback when it works.
+if ! getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1; then
+  log "Configured DNS resolvers cannot resolve archive.ubuntu.com; restoring provider DNS"
+  rm -f "${DNS_DROP_IN}"
+  systemctl restart systemd-resolved
+  resolvectl flush-caches
+  getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1 || \
+    fail "no working DNS resolver; check Liara network/DNS settings before retrying"
+fi
+
 log "Updating Ubuntu packages and installing host prerequisites"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
