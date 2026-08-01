@@ -3,6 +3,12 @@
 !.env.example
 !.env.production.example
 !.env.local-oat.example
+.env.production
+certs/
+deliverables/certificates.zip
+*.pfx
+*.p12
+*privateKey*.pem
 .pytest_cache/
 .ruff_cache/
 __pycache__/

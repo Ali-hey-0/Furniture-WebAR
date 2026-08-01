@@ -263,3 +263,30 @@ def test_generic_s3_environment_aliases_support_parspack(
     assert client_factory.call_args.kwargs["config"]["s3"] == {
         "addressing_style": "path"
     }
+
+
+def test_liara_environment_aliases_map_to_canonical_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STORAGE_PROVIDER", "s3")
+    monkeypatch.setenv("S3_ENDPOINT", "https://storage.c2.liara.site")
+    monkeypatch.setenv("S3_ACCESS_KEY", "liara-access")
+    monkeypatch.setenv("S3_SECRET_KEY", "liara-secret")
+    monkeypatch.setenv(
+        "PUBLIC_CDN_URL",
+        "https://arcore-assets.storage.c2.liara.site",
+    )
+
+    settings = Settings(_env_file=None)
+
+    assert settings.STORAGE_BACKEND == "s3"
+    assert settings.R2_ENDPOINT_URL == "https://storage.c2.liara.site"
+    assert settings.R2_ACCESS_KEY_ID is not None
+    assert settings.R2_ACCESS_KEY_ID.get_secret_value() == "liara-access"
+    assert settings.R2_SECRET_ACCESS_KEY is not None
+    assert (
+        settings.R2_SECRET_ACCESS_KEY.get_secret_value() == "liara-secret"
+    )
+    assert settings.R2_PUBLIC_BASE_URL == (
+        "https://arcore-assets.storage.c2.liara.site"
+    )

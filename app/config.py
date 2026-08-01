@@ -133,19 +133,22 @@ class Settings(BaseSettings):
         default=None, gt=0.0
     )
 
-    STORAGE_BACKEND: str = "auto"
+    STORAGE_BACKEND: str = Field(
+        default="auto",
+        env=["STORAGE_BACKEND", "STORAGE_PROVIDER"],
+    )
     R2_ACCOUNT_ID: Optional[str] = None
     R2_ENDPOINT_URL: Optional[str] = Field(
         default=None,
-        env=["S3_ENDPOINT_URL", "R2_ENDPOINT_URL"],
+        env=["S3_ENDPOINT_URL", "S3_ENDPOINT", "R2_ENDPOINT_URL"],
     )
     R2_ACCESS_KEY_ID: Optional[SecretStr] = Field(
         default=None,
-        env=["S3_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID"],
+        env=["S3_ACCESS_KEY_ID", "S3_ACCESS_KEY", "R2_ACCESS_KEY_ID"],
     )
     R2_SECRET_ACCESS_KEY: Optional[SecretStr] = Field(
         default=None,
-        env=["S3_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY"],
+        env=["S3_SECRET_ACCESS_KEY", "S3_SECRET_KEY", "R2_SECRET_ACCESS_KEY"],
     )
     R2_BUCKET_NAME: str = Field(
         default="webar-assets",
@@ -153,7 +156,7 @@ class Settings(BaseSettings):
     )
     R2_PUBLIC_BASE_URL: Optional[str] = Field(
         default=None,
-        env=["S3_PUBLIC_BASE_URL", "R2_PUBLIC_BASE_URL"],
+        env=["S3_PUBLIC_BASE_URL", "PUBLIC_CDN_URL", "R2_PUBLIC_BASE_URL"],
     )
     S3_REGION: str = "auto"
     S3_ADDRESSING_STYLE: str = "auto"

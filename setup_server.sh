@@ -6,6 +6,7 @@ ENV_FILE="${SCRIPT_DIR}/.env.production"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.prod.yml"
 DNS_DROP_IN="/etc/systemd/resolved.conf.d/99-arcore-anti-sanction-dns.conf"
 DOCKER_DAEMON_CONFIG="/etc/docker/daemon.json"
+CERTS_DIR="${SCRIPT_DIR}/certs"
 
 log() {
   printf '[ARCore OAT] %s\n' "$*"
@@ -102,8 +103,6 @@ for key in \
   API_DOMAIN \
   AR_DOMAIN \
   ASSETS_DOMAIN \
-  CERTBOT_EMAIL \
-  PUBLIC_IPV4 \
   TRIPO3D_API_KEY \
   S3_ENDPOINT_URL \
   S3_ACCESS_KEY_ID \
@@ -142,6 +141,8 @@ fi
 
 DNS_PRIMARY="$(env_value ANTI_SANCTION_DNS_PRIMARY)"
 DNS_SECONDARY="$(env_value ANTI_SANCTION_DNS_SECONDARY)"
+DNS_PRIMARY="${DNS_PRIMARY:-10.202.10.202}"
+DNS_SECONDARY="${DNS_SECONDARY:-10.202.10.102}"
 [[ -n "${DNS_PRIMARY}" && -n "${DNS_SECONDARY}" ]] || \
   fail "both anti-sanction DNS addresses must be configured"
 
@@ -237,23 +238,36 @@ curl --connect-timeout 15 --max-time 30 --silent --show-error \
   --output /dev/null "${S3_ENDPOINT_URL_VALUE}/"
 
 PUBLIC_IPV4="$(env_value PUBLIC_IPV4)"
+if [[ -z "${PUBLIC_IPV4}" ]]; then
+  PUBLIC_IPV4="$(dig +short A "$(env_value API_DOMAIN)" | grep -E '^[0-9.]+$' | head -n 1 || true)"
+fi
 DNS_PROPAGATION_TIMEOUT_SECONDS="$(env_value DNS_PROPAGATION_TIMEOUT_SECONDS)"
 DNS_POLL_INTERVAL_SECONDS="$(env_value DNS_POLL_INTERVAL_SECONDS)"
+CHECK_ASSETS_A_RECORD="$(env_value CHECK_ASSETS_A_RECORD)"
 DNS_PROPAGATION_TIMEOUT_SECONDS="${DNS_PROPAGATION_TIMEOUT_SECONDS:-900}"
 DNS_POLL_INTERVAL_SECONDS="${DNS_POLL_INTERVAL_SECONDS:-10}"
+CHECK_ASSETS_A_RECORD="${CHECK_ASSETS_A_RECORD:-false}"
 [[ "${DNS_PROPAGATION_TIMEOUT_SECONDS}" =~ ^[0-9]+$ ]] || \
   fail "DNS_PROPAGATION_TIMEOUT_SECONDS must be an integer"
 [[ "${DNS_POLL_INTERVAL_SECONDS}" =~ ^[0-9]+$ ]] || \
   fail "DNS_POLL_INTERVAL_SECONDS must be an integer"
 
 wait_for_dns_records() {
+  if [[ -z "${PUBLIC_IPV4}" ]]; then
+    log "PUBLIC_IPV4 is not set; skipping strict A-record-to-VPS assertion"
+    return 0
+  fi
   local deadline=$((SECONDS + DNS_PROPAGATION_TIMEOUT_SECONDS))
   local unresolved
   local domain_key
   local domain
   while true; do
     unresolved=""
-    for domain_key in API_DOMAIN AR_DOMAIN ASSETS_DOMAIN; do
+    domain_keys=(API_DOMAIN AR_DOMAIN)
+    if [[ "${CHECK_ASSETS_A_RECORD,,}" == "true" ]]; then
+      domain_keys+=(ASSETS_DOMAIN)
+    fi
+    for domain_key in "${domain_keys[@]}"; do
       domain="$(env_value "${domain_key}")"
       if ! dig +short A "${domain}" | grep -Fxq "${PUBLIC_IPV4}"; then
         unresolved="${unresolved} ${domain}"
@@ -283,12 +297,61 @@ API_DOMAIN="$(env_value API_DOMAIN)"
 AR_DOMAIN="$(env_value AR_DOMAIN)"
 ASSETS_DOMAIN="$(env_value ASSETS_DOMAIN)"
 CERTBOT_EMAIL="$(env_value CERTBOT_EMAIL)"
-if [[ ! -f "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" ]]; then
-  log "Issuing a Let's Encrypt certificate for all WebAR origins"
+
+validate_tls_assets() {
+  local cert_path="$1"
+  local key_path="$2"
+  [[ -s "${cert_path}" && -s "${key_path}" ]] || \
+    fail "TLS assets are missing: ${cert_path} and ${key_path}"
+  openssl x509 -in "${cert_path}" -noout >/dev/null || \
+    fail "invalid TLS certificate: ${cert_path}"
+  openssl pkey -in "${key_path}" -check -noout >/dev/null 2>&1 || \
+    fail "invalid TLS private key: ${key_path}"
+
+  local cert_fingerprint
+  local key_fingerprint
+  cert_fingerprint="$(openssl x509 -in "${cert_path}" -pubkey -noout | \
+    openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+  key_fingerprint="$(openssl pkey -in "${key_path}" -pubout 2>/dev/null | \
+    openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+  [[ -n "${cert_fingerprint}" && "${cert_fingerprint}" == "${key_fingerprint}" ]] || \
+    fail "TLS certificate and private key do not match"
+
+  local san_list
+  san_list="$(openssl x509 -in "${cert_path}" -noout -ext subjectAltName 2>/dev/null || true)"
+  for domain in "${API_DOMAIN}" "${AR_DOMAIN}"; do
+    grep -Fq "DNS:${domain}" <<<"${san_list}" || \
+      fail "TLS certificate SAN does not include ${domain}"
+  done
+  log "TLS certificate/key pair validated for ${API_DOMAIN} and ${AR_DOMAIN}"
+}
+
+install -d -m 0755 "${CERTS_DIR}"
+if [[ -s "${CERTS_DIR}/fullchain.pem" && -s "${CERTS_DIR}/privateKey.pem" ]]; then
+  log "Using the supplied TLS files from ${CERTS_DIR}"
+  validate_tls_assets "${CERTS_DIR}/fullchain.pem" "${CERTS_DIR}/privateKey.pem"
+elif [[ -n "${CERT_NAME}" && -f "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" ]]; then
+  log "Using the existing Certbot certificate ${CERT_NAME}"
+  cp "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" "${CERTS_DIR}/fullchain.pem"
+  cp "/etc/letsencrypt/live/${CERT_NAME}/privkey.pem" "${CERTS_DIR}/privateKey.pem"
+  chmod 0644 "${CERTS_DIR}/fullchain.pem"
+  chmod 0600 "${CERTS_DIR}/privateKey.pem"
+  validate_tls_assets "${CERTS_DIR}/fullchain.pem" "${CERTS_DIR}/privateKey.pem"
+else
+  [[ -n "${CERT_NAME}" && -n "${CERTBOT_EMAIL}" ]] || \
+    fail "Provide certs/fullchain.pem + certs/privateKey.pem, or set CERTBOT_CERT_NAME and CERTBOT_EMAIL"
+  log "Issuing a Let's Encrypt certificate for the API and AR origins"
   docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" stop nginx \
     >/dev/null 2>&1 || true
   certificate_issued=0
   for cert_attempt in 1 2 3 4; do
+    certbot_domains=(
+      -d "${API_DOMAIN}"
+      -d "${AR_DOMAIN}"
+    )
+    if [[ "${CHECK_ASSETS_A_RECORD,,}" == "true" ]]; then
+      certbot_domains+=( -d "${ASSETS_DOMAIN}" )
+    fi
     if certbot certonly \
       --standalone \
       --http-01-port 80 \
@@ -300,9 +363,7 @@ if [[ ! -f "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" ]]; then
       --expand \
       --cert-name "${CERT_NAME}" \
       --email "${CERTBOT_EMAIL}" \
-      -d "${API_DOMAIN}" \
-      -d "${AR_DOMAIN}" \
-      -d "${ASSETS_DOMAIN}"; then
+      "${certbot_domains[@]}"; then
       certificate_issued=1
       break
     fi
@@ -315,16 +376,28 @@ if [[ ! -f "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" ]]; then
   done
   [[ "${certificate_issued}" -eq 1 ]] || \
     fail "Let's Encrypt issuance failed after four attempts"
+  cp "/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem" "${CERTS_DIR}/fullchain.pem"
+  cp "/etc/letsencrypt/live/${CERT_NAME}/privkey.pem" "${CERTS_DIR}/privateKey.pem"
+  chmod 0644 "${CERTS_DIR}/fullchain.pem"
+  chmod 0600 "${CERTS_DIR}/privateKey.pem"
+  validate_tls_assets "${CERTS_DIR}/fullchain.pem" "${CERTS_DIR}/privateKey.pem"
 fi
 
-install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
-cat > /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh <<EOF
+if [[ -n "${CERT_NAME}" && -d "/etc/letsencrypt/live/${CERT_NAME}" ]]; then
+  install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+  cat > /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh <<EOF
 #!/usr/bin/env sh
+set -eu
+install -m 0644 '/etc/letsencrypt/live/${CERT_NAME}/fullchain.pem' '${CERTS_DIR}/fullchain.pem'
+install -m 0600 '/etc/letsencrypt/live/${CERT_NAME}/privkey.pem' '${CERTS_DIR}/privateKey.pem'
 cd '${SCRIPT_DIR}'
 docker compose --env-file '${ENV_FILE}' -f '${COMPOSE_FILE}' exec -T nginx nginx -s reload
 EOF
-chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh
-systemctl enable --now certbot.timer
+  chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/arcore-nginx-reload.sh
+  systemctl enable --now certbot.timer
+else
+  log "Supplied TLS files are in use; configure renewal with the certificate issuer"
+fi
 
 log "Validating and building the production Compose stack"
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" config --quiet
