@@ -68,6 +68,9 @@ def test_setup_server_does_not_reapply_failed_dns_to_docker() -> None:
     )
     assert "Frontend lock contract ready" in setup_script
     assert "build --pull frontend" in setup_script
+    assert "ufw allow 'Nginx Full'" not in setup_script
+    assert "ufw allow 80/tcp" in setup_script
+    assert "ufw allow 443/tcp" in setup_script
 
 
 def test_production_example_targets_the_new_liara_bucket() -> None:

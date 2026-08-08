@@ -325,8 +325,18 @@ wait_for_dns_records() {
 wait_for_dns_records
 
 log "Configuring the host firewall"
-ufw allow OpenSSH
-ufw allow 'Nginx Full'
+if ufw app info OpenSSH >/dev/null 2>&1; then
+  ufw allow OpenSSH
+else
+  # Minimal Ubuntu/container images may not ship the OpenSSH UFW profile.
+  ufw allow 22/tcp comment 'ARCore SSH'
+fi
+
+# Nginx runs inside Docker, so the host does not necessarily have the
+# /etc/ufw/applications.d/nginx profile that provides the "Nginx Full" alias.
+# Open only the ports published by the production Nginx container.
+ufw allow 80/tcp comment 'ARCore HTTP'
+ufw allow 443/tcp comment 'ARCore HTTPS'
 ufw --force enable
 
 CERT_NAME="$(env_value CERTBOT_CERT_NAME)"
