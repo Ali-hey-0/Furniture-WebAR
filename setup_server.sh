@@ -147,31 +147,45 @@ CUSTOM_DNS_ACTIVE=true
 [[ -n "${DNS_PRIMARY}" && -n "${DNS_SECONDARY}" ]] || \
   fail "both anti-sanction DNS addresses must be configured"
 
-log "Configuring persistent systemd-resolved anti-sanction DNS"
-install -d -m 0755 /etc/systemd/resolved.conf.d
-install -m 0644 /dev/null "${DNS_DROP_IN}"
-printf '%s\n' \
-  '[Resolve]' \
-  "DNS=${DNS_PRIMARY} ${DNS_SECONDARY}" \
-  'Domains=~.' \
-  'DNSSEC=no' \
-  'DNSOverTLS=no' > "${DNS_DROP_IN}"
-ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
-systemctl enable --now systemd-resolved
-systemctl restart systemd-resolved
-resolvectl flush-caches
+RESOLV_CONF_TARGET="$(readlink -f /etc/resolv.conf 2>/dev/null || true)"
 
-# Some VPS networks do not route the configured anti-sanction resolvers. Do
-# not let that make apt fail with an opaque "Temporary failure resolving";
-# preserve the provider resolver as a controlled fallback when it works.
-if ! getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1; then
-  log "Configured DNS resolvers cannot resolve archive.ubuntu.com; restoring provider DNS"
-  rm -f "${DNS_DROP_IN}"
+# Liara and some other VPS providers manage /etc/resolv.conf as a protected
+# file or bind mount. Replacing it is unnecessary when the provider resolver
+# already works and can fail even as root with "Operation not permitted".
+# Only configure the systemd-resolved drop-in when /etc/resolv.conf already
+# points at a systemd-resolved runtime file; never force ownership of it.
+if [[ "${RESOLV_CONF_TARGET}" == /run/systemd/resolve/* ]]; then
+  log "Configuring persistent systemd-resolved anti-sanction DNS"
+  install -d -m 0755 /etc/systemd/resolved.conf.d
+  install -m 0644 /dev/null "${DNS_DROP_IN}"
+  printf '%s\n' \
+    '[Resolve]' \
+    "DNS=${DNS_PRIMARY} ${DNS_SECONDARY}" \
+    'Domains=~.' \
+    'DNSSEC=no' \
+    'DNSOverTLS=no' > "${DNS_DROP_IN}"
+  systemctl enable --now systemd-resolved
   systemctl restart systemd-resolved
   resolvectl flush-caches
-  getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1 || \
-    fail "no working DNS resolver; check Liara network/DNS settings before retrying"
+
+  # Some VPS networks do not route the configured anti-sanction resolvers. Do
+  # not let that make apt fail with an opaque "Temporary failure resolving";
+  # preserve the provider resolver as a controlled fallback when it works.
+  if ! getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1; then
+    log "Configured DNS resolvers cannot resolve archive.ubuntu.com; restoring provider DNS"
+    rm -f "${DNS_DROP_IN}"
+    systemctl restart systemd-resolved
+    resolvectl flush-caches
+    getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1 || \
+      fail "no working DNS resolver; check Liara network/DNS settings before retrying"
+    CUSTOM_DNS_ACTIVE=false
+  fi
+else
+  log "Keeping provider-managed /etc/resolv.conf unchanged (${RESOLV_CONF_TARGET:-unknown target})"
+  rm -f "${DNS_DROP_IN}"
   CUSTOM_DNS_ACTIVE=false
+  getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1 || \
+    fail "provider DNS cannot resolve archive.ubuntu.com; check Liara network/DNS settings"
 fi
 
 log "Updating Ubuntu packages and installing host prerequisites"

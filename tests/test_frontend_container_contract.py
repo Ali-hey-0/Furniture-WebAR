@@ -61,6 +61,11 @@ def test_setup_server_does_not_reapply_failed_dns_to_docker() -> None:
 
     assert "CUSTOM_DNS_ACTIVE=false" in setup_script
     assert 'payload.pop("dns", None)' in setup_script
+    assert "Keeping provider-managed /etc/resolv.conf unchanged" in setup_script
+    assert (
+        "ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf"
+        not in setup_script
+    )
     assert "Frontend lock contract ready" in setup_script
     assert "build --pull frontend" in setup_script
 
