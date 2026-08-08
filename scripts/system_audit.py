@@ -1,6 +1,7 @@
 """Repeatable backend, frontend, WebAR, and deployment health audit."""
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -245,6 +246,10 @@ def deployment_check() -> AuditResult:
         PROJECT_ROOT / "Dockerfile.backend",
         PROJECT_ROOT / "Dockerfile.frontend",
         PROJECT_ROOT / "docker-compose.yml",
+        PROJECT_ROOT / "docker-compose.prod.yml",
+        PROJECT_ROOT / "setup_server.sh",
+        FRONTEND_ROOT / "package.json",
+        FRONTEND_ROOT / "package-lock.json",
         PROJECT_ROOT / ".github" / "workflows" / "ci.yml",
     )
     missing = [str(path.relative_to(PROJECT_ROOT)) for path in required_files
@@ -259,15 +264,43 @@ def deployment_check() -> AuditResult:
     compose = (PROJECT_ROOT / "docker-compose.yml").read_text(
         encoding="utf-8"
     )
+    production_compose = (
+        PROJECT_ROOT / "docker-compose.prod.yml"
+    ).read_text(encoding="utf-8")
+    frontend_dockerfile = (
+        PROJECT_ROOT / "Dockerfile.frontend"
+    ).read_text(encoding="utf-8")
+    manifest = json.loads(
+        (FRONTEND_ROOT / "package.json").read_text(encoding="utf-8")
+    )
+    lockfile = json.loads(
+        (FRONTEND_ROOT / "package-lock.json").read_text(encoding="utf-8")
+    )
     dockerfiles = "".join(
         path.read_text(encoding="utf-8") for path in required_files[:2]
+    )
+    locked_root = lockfile.get("packages", {}).get("", {})
+    next_package = lockfile.get("packages", {}).get(
+        "node_modules/next", {}
+    )
+    frontend_build_ok = (
+        manifest.get("dependencies", {}).get("next")
+        == locked_root.get("dependencies", {}).get("next")
+        and next_package.get("bin", {}).get("next") == "dist/bin/next"
+        and "COPY frontend/scripts ./scripts" in frontend_dockerfile
+        and "npm ci --include=dev" in frontend_dockerfile
+        and "node ./node_modules/next/dist/bin/next build"
+        in frontend_dockerfile
     )
     static_ok = (
         "backend:" in compose
         and "frontend:" in compose
+        and "frontend:" in production_compose
+        and 'MAX_BLENDER_WORKERS: "1"' in production_compose
         and "USER arcore" in dockerfiles
         and "USER nextjs" in dockerfiles
         and "HEALTHCHECK" in dockerfiles
+        and frontend_build_ok
     )
     if not static_ok:
         return AuditResult(

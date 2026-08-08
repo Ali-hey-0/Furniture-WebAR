@@ -102,7 +102,7 @@ services:
       dockerfile: Dockerfile.frontend
       args:
         NEXT_PUBLIC_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}
-        NEXT_PUBLIC_ASSET_URL: ${PUBLIC_CDN_URL:-https://arcore-assets.storage.c2.liara.site}
+        NEXT_PUBLIC_ASSET_URL: ${PUBLIC_CDN_URL:-https://arcore-assets-test.storage.c2.liara.site}
         NEXT_PUBLIC_MANIFEST_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/pipeline/manifests
         NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN: ${FRONTEND_URL:-https://ar.mezon-mahsa.ir}
         NEXT_PUBLIC_PIPELINE_JOBS_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/pipeline/jobs

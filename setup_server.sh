@@ -143,6 +143,7 @@ DNS_PRIMARY="$(env_value ANTI_SANCTION_DNS_PRIMARY)"
 DNS_SECONDARY="$(env_value ANTI_SANCTION_DNS_SECONDARY)"
 DNS_PRIMARY="${DNS_PRIMARY:-10.202.10.202}"
 DNS_SECONDARY="${DNS_SECONDARY:-10.202.10.102}"
+CUSTOM_DNS_ACTIVE=true
 [[ -n "${DNS_PRIMARY}" && -n "${DNS_SECONDARY}" ]] || \
   fail "both anti-sanction DNS addresses must be configured"
 
@@ -170,6 +171,7 @@ if ! getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1; then
   resolvectl flush-caches
   getent ahostsv4 archive.ubuntu.com >/dev/null 2>&1 || \
     fail "no working DNS resolver; check Liara network/DNS settings before retrying"
+  CUSTOM_DNS_ACTIVE=false
 fi
 
 log "Updating Ubuntu packages and installing host prerequisites"
@@ -215,12 +217,12 @@ EOF
   fi
 fi
 
-log "Applying the DNS pair to the Docker daemon"
+log "Configuring Docker daemon DNS"
 install -d -m 0755 /etc/docker
 if [[ -f "${DOCKER_DAEMON_CONFIG}" && ! -f "${DOCKER_DAEMON_CONFIG}.arcore-backup" ]]; then
   cp "${DOCKER_DAEMON_CONFIG}" "${DOCKER_DAEMON_CONFIG}.arcore-backup"
 fi
-python3 - "${DOCKER_DAEMON_CONFIG}" "${DNS_PRIMARY}" "${DNS_SECONDARY}" <<'PY'
+python3 - "${DOCKER_DAEMON_CONFIG}" "${DNS_PRIMARY}" "${DNS_SECONDARY}" "${CUSTOM_DNS_ACTIVE}" <<'PY'
 from pathlib import Path
 import json
 import sys
@@ -230,7 +232,10 @@ if path.exists() and path.read_text(encoding="utf-8").strip():
     payload = json.loads(path.read_text(encoding="utf-8"))
 else:
     payload = {}
-payload["dns"] = [sys.argv[2], sys.argv[3]]
+if sys.argv[4].lower() == "true":
+    payload["dns"] = [sys.argv[2], sys.argv[3]]
+else:
+    payload.pop("dns", None)
 temporary_path = path.with_suffix(".tmp")
 temporary_path.write_text(
     json.dumps(payload, indent=2, sort_keys=True) + "\n",
@@ -240,6 +245,12 @@ temporary_path.replace(path)
 PY
 systemctl enable --now docker
 systemctl restart docker
+
+if [[ "${CUSTOM_DNS_ACTIVE}" == "true" ]]; then
+  log "Docker is using the configured anti-sanction DNS pair"
+else
+  log "Docker is using the Liara/provider resolver fallback"
+fi
 
 log "Validating external DNS and provider reachability"
 resolvectl query registry-1.docker.io >/dev/null
@@ -416,7 +427,39 @@ docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" config --quiet
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" pull nginx
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
   run --rm --no-deps nginx nginx -t
-docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" build --pull
+
+log "Validating the frontend package-lock and Next.js binary contract"
+python3 - "${SCRIPT_DIR}/frontend/package.json" \
+  "${SCRIPT_DIR}/frontend/package-lock.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+lockfile = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+manifest_dependencies = manifest.get("dependencies", {})
+locked_packages = lockfile.get("packages", {})
+locked_root = locked_packages.get("", {})
+locked_dependencies = locked_root.get("dependencies", {})
+next_range = manifest_dependencies.get("next")
+if not next_range:
+    raise SystemExit("frontend/package.json must list next in dependencies")
+if locked_dependencies.get("next") != next_range:
+    raise SystemExit("frontend package.json and package-lock.json are out of sync")
+next_package = locked_packages.get("node_modules/next", {})
+if next_package.get("bin", {}).get("next") != "dist/bin/next":
+    raise SystemExit("package-lock.json is missing the Next.js binary contract")
+print("Frontend lock contract ready: next {0}".format(
+    next_package.get("version", "unknown")
+))
+PY
+
+# Build the frontend first so dependency regressions fail before downloading
+# and compiling the much larger Blender worker image.
+docker compose --progress plain --env-file "${ENV_FILE}" \
+  -f "${COMPOSE_FILE}" build --pull frontend
+docker compose --progress plain --env-file "${ENV_FILE}" \
+  -f "${COMPOSE_FILE}" build --pull backend blender-worker
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --remove-orphans
 
 OAT_PROBE_KEY="oat/bootstrap-header-probe.glb"

@@ -1,30 +1,51 @@
 # syntax=docker/dockerfile:1.7
-FROM node:20-alpine AS dependencies
+FROM node:20-alpine AS base
+
+ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
+
+FROM base AS dependencies
+
+# `npm ci` runs the repository postinstall hook, so scripts must exist before
+# dependency installation. Keep development dependencies for TypeScript and
+# Tailwind even when the host exports NODE_ENV=production.
+ENV NODE_ENV=development \
+    NPM_CONFIG_BIN_LINKS=true
 COPY frontend/package.json frontend/package-lock.json ./
 COPY frontend/scripts ./scripts
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --include=dev --no-audit --no-fund \
+    && node -e "const fs=require('node:fs');const p=require('./node_modules/next/package.json');if(!p.bin||!p.bin.next||!fs.existsSync('./node_modules/next/dist/bin/next')){throw new Error('Next.js package entrypoint is missing after npm ci')}console.log('Next.js dependency ready:',p.version)"
 
-FROM node:20-alpine AS builder
+FROM base AS builder
+
 ARG NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_ASSET_URL
 ARG NEXT_PUBLIC_MANIFEST_API_URL
 ARG NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN
 ARG NEXT_PUBLIC_PIPELINE_JOBS_API_URL
 ARG NEXT_PUBLIC_AR_BAKE_API_URL
-ENV NEXT_TELEMETRY_DISABLED=1
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+
+ENV NODE_ENV=production \
+    NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
     NEXT_PUBLIC_ASSET_URL=${NEXT_PUBLIC_ASSET_URL} \
     NEXT_PUBLIC_MANIFEST_API_URL=${NEXT_PUBLIC_MANIFEST_API_URL} \
     NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN=${NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN} \
     NEXT_PUBLIC_PIPELINE_JOBS_API_URL=${NEXT_PUBLIC_PIPELINE_JOBS_API_URL} \
     NEXT_PUBLIC_AR_BAKE_API_URL=${NEXT_PUBLIC_AR_BAKE_API_URL}
-WORKDIR /app
-COPY --from=dependencies /app/node_modules ./node_modules
+
 COPY frontend ./
-RUN npm run build
+COPY --from=dependencies /app/node_modules ./node_modules
+# Preserve the postinstall-generated Basis transcoder even if the source tree
+# intentionally excludes generated public assets.
+COPY --from=dependencies /app/public/basis ./public/basis
+
+# Invoke Next through Node's package entrypoint. This is independent of the
+# node_modules/.bin symlink implementation that failed on the VPS build.
+RUN node ./node_modules/next/dist/bin/next build
 
 FROM node:20-alpine AS runtime
+
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \
