@@ -268,6 +268,7 @@ function PerformanceProbe() {
 
 export function Viewer3D({ manifest, autoRotate = false }: Viewer3DProps) {
   const [viewerError, setViewerError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const handleError = useCallback((message: string) => {
     setViewerError(message);
@@ -275,7 +276,19 @@ export function Viewer3D({ manifest, autoRotate = false }: Viewer3DProps) {
 
   useEffect(() => {
     setViewerError(null);
+    setLoadAttempt(0);
   }, [manifest?.geometry_url, manifest?.model_id]);
+
+  useEffect(() => {
+    if (!viewerError || !manifest || loadAttempt >= 3) {
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setViewerError(null);
+      setLoadAttempt((attempt) => attempt + 1);
+    }, 750 * 2 ** loadAttempt);
+    return () => window.clearTimeout(timeoutId);
+  }, [loadAttempt, manifest, viewerError]);
 
   return (
     <section className="viewer-shell" aria-label="نمایشگر سه‌بعدی تعاملی مبلمان">
@@ -305,7 +318,11 @@ export function Viewer3D({ manifest, autoRotate = false }: Viewer3DProps) {
         <PerformanceProbe />
         <Suspense fallback={null}>
           <ViewerErrorBoundary
-            key={manifest ? `${manifest.model_id}:${manifest.geometry_url}` : "preview"}
+            key={
+              manifest
+                ? `${manifest.model_id}:${manifest.geometry_url}:${loadAttempt}`
+                : "preview"
+            }
             onError={handleError}
           >
             <AutoFrame
@@ -317,7 +334,11 @@ export function Viewer3D({ manifest, autoRotate = false }: Viewer3DProps) {
               }
             >
               {manifest ? (
-                <ModelZone manifest={manifest} onError={handleError} />
+                <ModelZone
+                  manifest={manifest}
+                  onError={handleError}
+                  loadAttempt={loadAttempt}
+                />
               ) : (
                 <ProceduralPreview />
               )}

@@ -80,6 +80,57 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
+/**
+ * Liara's path-style data endpoint can require an Origin header. Native AR
+ * launchers are not guaranteed to send one, so old manifests that contain
+ * `https://storage.c2.liara.site/<bucket>/...` must be rewritten to the
+ * bucket virtual-host URL before they are handed to Scene Viewer or Quick
+ * Look. This is deliberately limited to Liara storage hosts and only runs
+ * when the configured asset base is a virtual host.
+ */
+function rewriteLiaraPathStyleUrl(
+  sourceUrl: URL,
+  assetBaseUrl?: string
+): string | null {
+  if (!assetBaseUrl?.trim()) {
+    return null;
+  }
+
+  const sourceHost = sourceUrl.hostname.toLowerCase();
+  if (
+    sourceHost !== "storage.c2.liara.site" &&
+    sourceHost !== "storage.iran.liara.space"
+  ) {
+    return null;
+  }
+
+  let target: URL;
+  try {
+    target = new URL(assetBaseUrl);
+  } catch {
+    return null;
+  }
+  if (target.protocol !== "https:" || target.pathname !== "/") {
+    return null;
+  }
+
+  const bucketHostSuffix = ".storage.c2.liara.site";
+  const alternateBucketHostSuffix = ".storage.iran.liara.space";
+  const bucket = target.hostname.endsWith(bucketHostSuffix)
+    ? target.hostname.slice(0, -bucketHostSuffix.length)
+    : target.hostname.endsWith(alternateBucketHostSuffix)
+    ? target.hostname.slice(0, -alternateBucketHostSuffix.length)
+    : "";
+  if (!bucket || !sourceUrl.pathname.startsWith(`/${bucket}/`)) {
+    return null;
+  }
+
+  target.pathname = sourceUrl.pathname.slice(bucket.length + 1);
+  target.search = sourceUrl.search;
+  target.hash = sourceUrl.hash;
+  return target.toString();
+}
+
 function backendBaseForViewer(
   viewerUrl: URL,
   assetBaseUrl?: string
@@ -108,6 +159,13 @@ function resolveSharedAssetUrl(
   }
 
   const sourceUrl = new URL(rawUrl);
+  const liaraVirtualUrl = rewriteLiaraPathStyleUrl(
+    sourceUrl,
+    assetBaseUrl
+  );
+  if (liaraVirtualUrl) {
+    return liaraVirtualUrl;
+  }
   if (
     sourceUrl.protocol === "https:" ||
     !isLoopbackHostname(sourceUrl.hostname)

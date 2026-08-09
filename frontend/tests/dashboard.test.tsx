@@ -51,6 +51,18 @@ function dragEvent(type: "dragover" | "dragleave" | "drop", file?: File) {
   };
 }
 
+function fillDimensions() {
+  fireEvent.change(screen.getByRole("spinbutton", { name: "طول" }), {
+    target: { value: "220" }
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "عرض" }), {
+    target: { value: "128" }
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "ارتفاع" }), {
+    target: { value: "94" }
+  });
+}
+
 describe("ConfiguratorDashboard file drop", () => {
   beforeEach(() => {
     useConfiguratorStore.getState().reset();
@@ -70,6 +82,7 @@ describe("ConfiguratorDashboard file drop", () => {
 
   it("prevents browser navigation and processes a supported dropped file", async () => {
     render(<ConfiguratorDashboard />);
+    fillDimensions();
     const dropZone = screen.getByRole("button", {
       name: "بارگذاری تصویرها یا ویدئوی محصول با انتخاب یا کشیدن فایل"
     });
@@ -110,6 +123,7 @@ describe("ConfiguratorDashboard file drop", () => {
 
   it("uploads multiple dropped views through the multi-file contract", async () => {
     render(<ConfiguratorDashboard />);
+    fillDimensions();
     const dropZone = screen.getByRole("button", {
       name: "بارگذاری تصویرها یا ویدئوی محصول با انتخاب یا کشیدن فایل"
     });

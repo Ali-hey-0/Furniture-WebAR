@@ -916,20 +916,52 @@ class GeometryGenerator:
 
     @staticmethod
     def _safe_provider_message(response: httpx.Response) -> str:
-        content_type = response.headers.get("content-type", "")
-        if "json" in content_type:
-            try:
-                payload = response.json()
-                if isinstance(payload, dict):
-                    message = (
-                        payload.get("message")
-                        or payload.get("error")
-                        or payload.get("detail")
-                    )
-                    if message:
-                        return str(message)[:300]
-            except ValueError:
-                pass
+        """Extract useful, credential-free detail from provider errors.
+
+        Tripo commonly returns an HTTP 2xx response with a non-zero ``code``
+        for a malformed task.  The old implementation only logged that code,
+        which made a live OAT failure indistinguishable from an invalid key.
+        Parse JSON regardless of the advertised content type and include the
+        provider message/request id while keeping the result bounded.
+        """
+
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            data_dict = data if isinstance(data, dict) else {}
+            message = (
+                payload.get("message")
+                or payload.get("error")
+                or payload.get("detail")
+                or payload.get("msg")
+                or payload.get("error_msg")
+                or payload.get("suggestion")
+                or data_dict.get("message")
+                or data_dict.get("error")
+                or data_dict.get("error_msg")
+            )
+            code = payload.get("code")
+            request_id = (
+                payload.get("request_id")
+                or payload.get("requestId")
+                or response.headers.get("x-request-id")
+                or response.headers.get("x-tripo-trace-id")
+            )
+            parts = []  # type: List[str]
+            if code is not None:
+                parts.append("code={0}".format(code))
+            if message:
+                parts.append(str(message)[:300])
+            if request_id:
+                parts.append("request_id={0}".format(str(request_id)[:120]))
+            if parts:
+                return "; ".join(parts)[:500]
+        body = response.text.strip()
+        if body:
+            return body[:300]
         return response.reason_phrase[:100] or "provider request failed"
 
     async def _request_json(
@@ -1008,9 +1040,16 @@ class GeometryGenerator:
         if not isinstance(payload, dict):
             raise ProviderRequestError(provider, "provider JSON must be an object")
         if provider == TRIPO_PROVIDER and payload.get("code", 0) != 0:
+            # Surface the API's actual validation message (for example an
+            # unsupported P1 parameter) in structured logs.  Do not expose
+            # the request body or Authorization header.
+            try:
+                response_message = self._safe_provider_message(response)
+            except Exception:
+                response_message = "provider returned a non-zero API code"
             raise ProviderRequestError(
                 provider,
-                "provider returned API error code {0}".format(payload.get("code")),
+                "provider returned API error: {0}".format(response_message),
             )
         return payload
 
@@ -1245,9 +1284,29 @@ class GeometryGenerator:
                     TRIPO_PROVIDER, model_url.strip()
                 )
             if status in FINAL_TRIPO_STATUSES:
+                failure_detail = (
+                    data.get("message")
+                    or data.get("error")
+                    or data.get("reason")
+                    or data.get("error_message")
+                    or data.get("error_msg")
+                    or data.get("status_detail")
+                )
+                failure_code = data.get("error_code")
+                detail = "generation task ended with status {0}".format(
+                    status
+                )
+                if failure_code is not None:
+                    detail = "{0} (error_code={1})".format(
+                        detail, failure_code
+                    )
+                if failure_detail:
+                    detail = "{0}: {1}".format(
+                        detail, str(failure_detail)[:300]
+                    )
                 raise ProviderRequestError(
                     TRIPO_PROVIDER,
-                    "generation task ended with status {0}".format(status),
+                    detail,
                 )
             if status not in ("queued", "running"):
                 raise ProviderRequestError(
@@ -1451,6 +1510,11 @@ class GeometryGenerator:
         message = re.sub(
             r"hf_[A-Za-z0-9_-]+",
             "[redacted-hf-token]",
+            message,
+        )
+        message = re.sub(
+            r"tsk_[A-Za-z0-9_-]+",
+            "[redacted-tripo-key]",
             message,
         )
         message = re.sub(

@@ -165,10 +165,18 @@ class PipelineJobManager:
             record.stage = "failed"
             record.percent = min(record.percent, 99)
             record.message = "pipeline processing failed"
+            failed_stage = getattr(exc, "stage", None)
             if self.settings.ENVIRONMENT == "development":
                 record.error = "{0}: {1}".format(
                     type(exc).__name__, str(exc)
                 )[:500]
+            elif isinstance(failed_stage, str) and failed_stage.strip():
+                # Keep production responses non-sensitive while telling the
+                # operator which pipeline boundary failed. Provider details
+                # remain in structured backend logs.
+                record.error = "asset pipeline failed during {0}".format(
+                    failed_stage.strip()[:64]
+                )
             else:
                 record.error = "asset pipeline processing failed"
             record.updated_at = self._now()

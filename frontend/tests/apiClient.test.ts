@@ -50,6 +50,27 @@ class FakeXHR {
 }
 
 describe("PipelineApiClient", () => {
+  it("derives production pipeline routes from NEXT_PUBLIC_API_URL", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.mezon-mahsa.ir/");
+    vi.stubEnv("NEXT_PUBLIC_PIPELINE_API_URL", "");
+
+    const xhr = new FakeXHR();
+    const client = new PipelineApiClient({
+      xhrFactory: () => xhr as unknown as XMLHttpRequest,
+      fallbackLoader: async () => manifest()
+    });
+    const pending = client.processImage(
+      new File(["image"], "chair.jpg", { type: "image/jpeg" })
+    );
+    xhr.onload?.();
+    await expect(pending).resolves.toMatchObject({ source: "backend" });
+    expect(xhr.url).toBe(
+      "https://api.mezon-mahsa.ir/api/v1/pipeline/process"
+    );
+    vi.unstubAllEnvs();
+  });
+
   it("converts a valid GLB into a bounded USDZ object URL", async () => {
     const createObjectUrl = vi.fn(() => "blob:generated-usdz");
     Object.defineProperty(URL, "createObjectURL", {
@@ -284,6 +305,24 @@ describe("PipelineApiClient", () => {
       expect(fallbackLoader).toHaveBeenCalledOnce();
     }
   );
+
+  it("does not replace a production failure with the offline furniture model", async () => {
+    vi.stubEnv("NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK", "false");
+    const xhr = new FakeXHR();
+    xhr.status = 502;
+    const client = new PipelineApiClient({
+      xhrFactory: () => xhr as unknown as XMLHttpRequest,
+      fallbackLoader: async () => manifest()
+    });
+
+    const pending = client.processImage(
+      new File(["image"], "chair.png", { type: "image/png" })
+    );
+    xhr.onload?.();
+
+    await expect(pending).rejects.toThrow();
+    vi.unstubAllEnvs();
+  });
 
   it("falls back after a network failure without rejecting", async () => {
     const xhr = new FakeXHR();

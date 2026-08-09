@@ -16,6 +16,7 @@ services:
     environment:
       ENVIRONMENT: production
       FALLBACK_TO_MOCK: "false"
+      REQUIRE_OPERATOR_DIMENSIONS: ${REQUIRE_OPERATOR_DIMENSIONS:-true}
       STORAGE_BACKEND: s3
       BLENDER_WORKER_URL: http://blender-worker:8010
       MAX_BLENDER_WORKERS: "1"
@@ -107,6 +108,7 @@ services:
         NEXT_PUBLIC_MOBILE_VIEWER_ORIGIN: ${FRONTEND_URL:-https://ar.mezon-mahsa.ir}
         NEXT_PUBLIC_PIPELINE_JOBS_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/pipeline/jobs
         NEXT_PUBLIC_AR_BAKE_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/ar/bake-configured-asset
+        NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK: ${NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK:-false}
     environment:
       NODE_ENV: production
       PIPELINE_API_URL: http://backend:8000/api/v1/pipeline/process

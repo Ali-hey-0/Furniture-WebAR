@@ -61,8 +61,11 @@ Replace every `CHANGE_ME` value. In particular:
 Set `S3_ENDPOINT_URL` to the S3-compatible data-plane endpoint shown by
 Liara, not Liara's account-management OpenAPI URL. The setup script derives
 `S3_ENDPOINT_HOST` from this URL. The OAT profile pins
-`S3_ADDRESSING_STYLE=path` so SDK uploads and the Nginx asset proxy use the
-same `/<bucket>/<key>` contract. The template shows
+`S3_ADDRESSING_STYLE=virtual` and publishes assets at Liara's virtual-host
+URL, for example `https://arcore-assets-test.storage.c2.liara.site`. This is
+important for WebAR: Scene Viewer and Quick Look may fetch a model without an
+`Origin` header, while the path-style URL can return 404 for that request.
+The template shows
 `https://storage.iran.liara.space` as an example; use the exact endpoint
 provided by the Liara Object Storage console. Liara's
 `storage-service.iran.liara.ir` address is its management API, not the S3

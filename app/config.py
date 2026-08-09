@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     )
 
     FALLBACK_TO_MOCK: bool = True
+    # Production OAT can require operator-supplied physical dimensions so a
+    # successful response can never be mistaken for a 1:1 calibrated asset.
+    # Keep the default permissive for backwards-compatible local/API tests.
+    REQUIRE_OPERATOR_DIMENSIONS: bool = False
     PIPELINE_JOB_TTL_SECONDS: int = Field(
         default=3600, ge=60, le=86400
     )

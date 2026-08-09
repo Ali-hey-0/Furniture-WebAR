@@ -449,8 +449,17 @@ fi
 log "Validating and building the production Compose stack"
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" config --quiet
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" pull nginx
-docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
-  run --rm --no-deps nginx nginx -t
+# `nginx -t` resolves upstream hostnames while parsing the configuration.
+# During this pre-build validation the backend/frontend containers do not
+# exist yet, so run the already-pulled image without a network and provide
+# loopback-only host entries. Nginx does not connect to upstreams during a
+# syntax test; the production container uses real Compose DNS at run time.
+docker run --rm --network none \
+  --add-host backend:127.0.0.1 \
+  --add-host frontend:127.0.0.1 \
+  --volume "${SCRIPT_DIR}/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+  --volume "${CERTS_DIR}:/etc/nginx/certs:ro" \
+  nginx:1.28-alpine nginx -t
 
 log "Validating the frontend package-lock and Next.js binary contract"
 python3 - "${SCRIPT_DIR}/frontend/package.json" \
@@ -486,7 +495,13 @@ docker compose --progress plain --env-file "${ENV_FILE}" \
   -f "${COMPOSE_FILE}" build --pull backend blender-worker
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --remove-orphans
 
-OAT_PROBE_KEY="oat/bootstrap-header-probe.glb"
+# Use a unique key on every bootstrap so an edge cache cannot return headers
+# from an earlier deployment. The OAT Liara access key rejects PutBucketCors;
+# the managed public endpoint is verified below by sending the same Origin.
+# The current Liara key can reject PutBucketCors even when object writes work,
+# so this bootstrap deliberately avoids that administrative API call.
+# header that the production frontend will use.
+OAT_PROBE_KEY="oat/bootstrap-header-probe-$(date -u +%Y%m%dT%H%M%SZ)-$$.glb"
 log "Verifying authenticated write access to Liara Object Storage"
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
   exec -T -e OAT_PROBE_KEY="${OAT_PROBE_KEY}" backend python - <<'PY'
@@ -530,12 +545,25 @@ done
 log "Checking WebAR MIME and CORS headers"
 GLB_HEADERS="$(
   curl --fail --silent --show-error --head \
+    --header "Origin: https://${AR_DOMAIN}" \
     "https://${ASSETS_DOMAIN}/${OAT_PROBE_KEY}"
 )"
 grep -Eiq '^content-type:[[:space:]]*model/gltf-binary' <<<"${GLB_HEADERS}" || \
   fail "GLB MIME header is missing"
-grep -Eiq '^access-control-allow-origin:[[:space:]]*\*' <<<"${GLB_HEADERS}" || \
-  fail "asset CORS header is missing"
+CORS_ORIGIN="$(
+  awk -F: '
+    tolower($1) == "access-control-allow-origin" {
+      value = substr($0, index($0, ":") + 1)
+      sub(/^[[:space:]]+/, "", value)
+      sub(/\r$/, "", value)
+      print value
+      exit
+    }
+  ' <<<"${GLB_HEADERS}"
+)"
+if [[ "${CORS_ORIGIN}" != "*" && "${CORS_ORIGIN}" != "https://${AR_DOMAIN}" ]]; then
+  fail "asset CORS origin is missing or invalid (expected * or https://${AR_DOMAIN})"
+fi
 
 docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" \
   exec -T -e OAT_PROBE_KEY="${OAT_PROBE_KEY}" backend python - <<'PY'

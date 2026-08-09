@@ -108,15 +108,25 @@ export function ARLauncher({
       }
     };
     return Object.fromEntries(
-      Object.entries(zoneMaterials).map(([zoneName, maps]) => {
+      Object.entries(zoneMaterials).flatMap(([zoneName, maps]) => {
         const override: MaterialBakeOverrides[string] = {};
+        const sourceMaps = manifest.zones[zoneName];
         const color = zoneColors[zoneName];
-        if (color) {
+        if (color && color.toLowerCase() !== "#ffffff") {
           override.color = color;
         }
-        const albedoUrl = asHttpUrl(maps.albedo_url);
-        const normalUrl = asHttpUrl(maps.normal_url);
-        const ormUrl = asHttpUrl(maps.orm_url);
+        const albedoUrl =
+          !sourceMaps || maps.albedo_url !== sourceMaps.albedo_url
+            ? asHttpUrl(maps.albedo_url)
+            : null;
+        const normalUrl =
+          !sourceMaps || maps.normal_url !== sourceMaps.normal_url
+            ? asHttpUrl(maps.normal_url)
+            : null;
+        const ormUrl =
+          !sourceMaps || maps.orm_url !== sourceMaps.orm_url
+            ? asHttpUrl(maps.orm_url)
+            : null;
         if (albedoUrl) {
           override.albedo_url = albedoUrl;
         }
@@ -126,10 +136,12 @@ export function ARLauncher({
         if (ormUrl) {
           override.orm_url = ormUrl;
         }
-        return [zoneName, override];
+        return Object.keys(override).length > 0
+          ? [[zoneName, override] as const]
+          : [];
       })
     );
-  }, [currentUrl, zoneColors, zoneMaterials]);
+  }, [currentUrl, manifest.zones, zoneColors, zoneMaterials]);
   const requiresBake =
     manifest.model_id !== "offline-fallback-sofa" &&
     Object.keys(materialOverrides).length > 0;
@@ -186,7 +198,7 @@ export function ARLauncher({
       const message =
         error instanceof Error
           ? error.message
-          : "Ø³Ø§Ø®Øª Ù†Ø³Ø®Ù‡ Ù…ÙˆØ§Ø¯ Ø§Ù…Ú©Ø§Ù†â€ŒÙ¾Ø°ÛŒØ± Ù†ÛŒØ³Øª.";
+          : "ساخت نسخهٔ مواد امکان‌پذیر نیست.";
       setBakeError(message);
       return manifest;
     } finally {
@@ -435,11 +447,11 @@ export function ARLauncher({
               )}
             </div>
             {baking ? (
-              <p role="status">Ø¯Ø± Ø­Ø§Ù„ Ø¢Ù…Ø§Ø¯Ù‡â€ŒØ³Ø§Ø²ÛŒ Ù†Ø³Ø®Ù‡ Ø§Ù†ØªØ®Ø§Ø¨â€ŒØ´Ø¯Ù‡ Ø¨Ø±Ø§ÛŒ AR...</p>
+              <p role="status">در حال آماده‌سازی نسخهٔ انتخاب‌شده برای AR…</p>
             ) : null}
             {bakeError ? (
               <p className="ar-fallback-warning" role="alert">
-                Ø§Ù…Ú©Ø§Ù† Ø°Ø®ÛŒØ±Ù‡ ØªØºÛŒÛŒØ±Ø§Øª Ù†Ø¨ÙˆØ¯؛ Ù…Ø¯Ù„ Ø§ØµÙ„ÛŒ Ù†Ù…Ø§ÛŒØ´ Ø¯Ø§Ø¯Ù‡ Ù…ÛŒâ€ŒØ´ÙˆØ¯.
+                امکان ذخیرهٔ تغییرات نبود؛ مدل اصلی نمایش داده می‌شود.
               </p>
             ) : null}
             <p>

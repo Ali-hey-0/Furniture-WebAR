@@ -15,6 +15,7 @@ import type { ConfiguratorManifest } from "@/lib/types";
 import styles from "./MobileARViewer.module.css";
 
 const MANIFEST_TIMEOUT_MS = 8_000;
+const MAX_MODEL_LOAD_ATTEMPTS = 3;
 
 interface MobileARViewerProps {
   modelId: string;
@@ -81,6 +82,15 @@ function formatMetres(value: number): string {
   }).format(value)} متر`;
 }
 
+function modelUrlForAttempt(url: string, attempt: number): string {
+  if (attempt <= 0) {
+    return url;
+  }
+  const parsed = new URL(url, window.location.href);
+  parsed.searchParams.set("ar_retry", String(attempt));
+  return parsed.toString();
+}
+
 export function MobileARViewer({
   modelId,
   encodedManifest,
@@ -95,6 +105,7 @@ export function MobileARViewer({
   const [error, setError] = useState<string | null>(null);
   const [secureContext, setSecureContext] = useState(true);
   const [retryAttempt, setRetryAttempt] = useState(0);
+  const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
   const [arStatus, setArStatus] = useState("آماده‌سازی نمای سه‌بعدی");
 
   useEffect(() => {
@@ -109,6 +120,7 @@ export function MobileARViewer({
     setError(null);
     setRuntimeReady(false);
     setModelReady(false);
+    setModelLoadAttempt(0);
     setSecureContext(
       window.isSecureContext ||
         window.location.hostname === "localhost" ||
@@ -197,11 +209,19 @@ export function MobileARViewer({
     if (!viewer) {
       return;
     }
+    let retryTimer: number | undefined;
     const handleLoad = () => {
       setModelReady(true);
       setArStatus("مدل آماده است؛ جای مناسب را انتخاب کنید.");
     };
     const handleError = () => {
+      setModelReady(false);
+      if (modelLoadAttempt < MAX_MODEL_LOAD_ATTEMPTS) {
+        retryTimer = window.setTimeout(() => {
+          setModelLoadAttempt((attempt) => attempt + 1);
+        }, 750 * 2 ** modelLoadAttempt);
+        return;
+      }
       setError("فایل سه‌بعدی روی این دستگاه بارگذاری نشد.");
     };
     const handleARStatus = (event: Event) => {
@@ -219,11 +239,14 @@ export function MobileARViewer({
     viewer.addEventListener("error", handleError);
     viewer.addEventListener("ar-status", handleARStatus);
     return () => {
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
       viewer.removeEventListener("load", handleLoad);
       viewer.removeEventListener("error", handleError);
       viewer.removeEventListener("ar-status", handleARStatus);
     };
-  }, [manifest, runtimeReady]);
+  }, [manifest, modelLoadAttempt, runtimeReady]);
 
   if (error) {
     return (
@@ -235,7 +258,11 @@ export function MobileARViewer({
             <div className={styles.errorActions}>
               <button
                 type="button"
-                onClick={() => setRetryAttempt((attempt) => attempt + 1)}
+                onClick={() => {
+                  setError(null);
+                  setModelLoadAttempt(0);
+                  setRetryAttempt((attempt) => attempt + 1);
+                }}
               >
                 تلاش دوباره
               </button>
@@ -265,7 +292,8 @@ export function MobileARViewer({
       <model-viewer
         ref={viewerRef}
         className={styles.viewer}
-        src={manifest.geometry_url}
+        src={modelUrlForAttempt(manifest.geometry_url, modelLoadAttempt)}
+        crossorigin="anonymous"
         ios-src={manifest.usdz_url}
         alt="پیش‌نمایش سه‌بعدی مبلمان در مقیاس واقعی"
         ar

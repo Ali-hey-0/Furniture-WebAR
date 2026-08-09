@@ -121,6 +121,36 @@ describe("AR platform contracts", () => {
     );
     expect(shared.geometry_provenance?.provider_errors).toEqual([]);
   });
+
+  it("rewrites legacy Liara path-style assets for native AR launchers", () => {
+    const legacyManifest: ConfiguratorManifest = {
+      ...manifest,
+      geometry_url:
+        "https://storage.c2.liara.site/arcore-assets-test/models/model.glb",
+      zones: {
+        zone_body: {
+          albedo_url:
+            "https://storage.c2.liara.site/arcore-assets-test/maps/albedo.ktx2",
+          normal_url:
+            "https://storage.c2.liara.site/arcore-assets-test/maps/normal.ktx2",
+          orm_url:
+            "https://storage.c2.liara.site/arcore-assets-test/maps/orm.ktx2"
+        }
+      }
+    };
+
+    const shared = resolveManifestForMobile(
+      legacyManifest,
+      "https://ar.mezon-mahsa.ir/",
+      "https://arcore-assets-test.storage.c2.liara.site"
+    );
+    expect(shared.geometry_url).toBe(
+      "https://arcore-assets-test.storage.c2.liara.site/models/model.glb"
+    );
+    expect(shared.zones.zone_body?.albedo_url).toBe(
+      "https://arcore-assets-test.storage.c2.liara.site/maps/albedo.ktx2"
+    );
+  });
 });
 
 describe("ARLauncher", () => {

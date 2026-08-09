@@ -38,6 +38,12 @@ const ACCEPTED_IMAGE_TYPES = new Set([
 ]);
 const ACCEPTED_VIDEO_TYPES = new Set(["video/mp4", "video/webm"]);
 
+function localFallbackEnabled(): boolean {
+  // Local preview fallback is useful for development, but returning a
+  // different furniture item from a production upload is unsafe for OAT.
+  return process.env.NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK?.trim().toLowerCase() !== "false";
+}
+
 export interface PipelineApiClientOptions {
   endpoint?: string;
   jobEndpoint?: string;
@@ -74,6 +80,10 @@ function defaultEndpoint(): string {
   if (configured) {
     return configured;
   }
+  const apiOrigin = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (apiOrigin) {
+    return `${apiOrigin.replace(/\/+$/, "")}/api/v1/pipeline/process`;
+  }
   return process.env.NODE_ENV === "development"
     ? DEVELOPMENT_PIPELINE_URL
     : PRODUCTION_PIPELINE_URL;
@@ -83,6 +93,10 @@ function defaultARExportEndpoint(): string {
   const configured = process.env.NEXT_PUBLIC_AR_EXPORT_API_URL?.trim();
   if (configured) {
     return configured;
+  }
+  const apiOrigin = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (apiOrigin) {
+    return `${apiOrigin.replace(/\/+$/, "")}/api/v1/ar/export-usdz`;
   }
   return process.env.NODE_ENV === "development"
     ? DEVELOPMENT_AR_EXPORT_URL
@@ -117,6 +131,10 @@ function defaultBakeEndpoint(): string {
   const configured = process.env.NEXT_PUBLIC_AR_BAKE_API_URL?.trim();
   if (configured) {
     return configured;
+  }
+  const apiOrigin = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (apiOrigin) {
+    return `${apiOrigin.replace(/\/+$/, "")}/api/v1/ar/bake-configured-asset`;
   }
   return process.env.NODE_ENV === "development"
     ? DEVELOPMENT_BAKE_URL
@@ -441,6 +459,9 @@ export class PipelineApiClient {
       });
       return { manifest, source: "backend" };
     } catch (error) {
+      if (!localFallbackEnabled()) {
+        throw error;
+      }
       emitProgress(options.onProgress, {
         phase: "fallback",
         percent: 88,
@@ -483,7 +504,7 @@ export class PipelineApiClient {
       });
       if (!response.ok) {
         throw new PipelineRequestError(
-          `Ø³Ø§Ø®Øª Ø§Ø³Øª Ø§Ù†Ø¯Ø§Ø²Ù‡ Ù…ÙˆØ§Ø¯ Ø¨Ø§ Ø®Ø·Ø§ÛŒ HTTP ${response.status} Ø±ÙˆØ¨Ù‡â€ŒØ±Ùˆ Ø´Ø¯.`,
+          `ساخت نسخهٔ مواد با خطای HTTP ${response.status} روبه‌رو شد.`,
           response.status
         );
       }
@@ -493,7 +514,7 @@ export class PipelineApiClient {
         typeof payload.geometry_url !== "string" ||
         !payload.manifest
       ) {
-        throw new PipelineRequestError("Ù¾Ø§Ø³Ø® bake Ø³Ø§Ø®ØªØ§Ø± Ù†Ø§Ù…Ø¹ØªØ¨Ø¨Ø±ÛŒ Ø¯Ø§Ø±Ø¯.");
+        throw new PipelineRequestError("پاسخ ساخت دارایی ساختار نامعتبری دارد.");
       }
       return payload as BakedAssetResponse;
     } finally {
@@ -515,30 +536,30 @@ export class PipelineApiClient {
       });
       if (!response.ok) {
         throw new PipelineRequestError(
-          `Ø§Ø³ØªØ¹Ù„Ø§Ù… job Ø¨Ø§ Ø®Ø·Ø§ÛŒ HTTP ${response.status} Ø±ÙˆØ¨Ù‡â€ŒØ±Ùˆ Ø´Ø¯.`,
+          `استعلام Job با خطای HTTP ${response.status} روبه‌رو شد.`,
           response.status
         );
       }
       const payload = (await response.json()) as unknown;
       if (!isPipelineJobResult(payload)) {
-        throw new PipelineRequestError("Ù¾Ø§Ø³Ø® job Ø³Ø§Ø®ØªØ§Ø± Ù†Ø§Ù…Ø¹ØªØ¹Ø¨Ø±ÛŒ Ø¯Ø§Ø±Ø¯.");
+        throw new PipelineRequestError("پاسخ Job ساختار نامعتبری دارد.");
       }
       emitProgress(options.onProgress, {
         phase: payload.status === "completed" ? "validating" : "processing",
         percent: payload.progress?.percent ?? 80,
-        message: payload.progress?.message ?? "Ø¯Ø± Ø­Ø§Ù„ Ù¾Ø±Ø¯Ø§Ø²Ø´ Ù…Ø¯Ù„"
+        message: payload.progress?.message ?? "در حال پردازش مدل"
       });
       if (payload.status === "completed" && payload.manifest) {
         return payload.manifest;
       }
       if (payload.status === "failed") {
-        throw new PipelineRequestError(payload.error ?? "Ù¾Ø±Ø¯Ø§Ø²Ø´ job Ù†Ø§Ù…ÙˆÙÙ‚ Ø¨ÙˆØ¯.");
+        throw new PipelineRequestError(payload.error ?? "پردازش Job ناموفق بود.");
       }
       await new Promise<void>((resolve) =>
         setTimeout(resolve, this.pollIntervalMs)
       );
     }
-    throw new PipelineRequestError("Ø²Ù…Ø§Ù† Ø§Ø³ØªÙ†Ø¸Ø§Ø± Ø¨Ø±Ø§ÛŒ ØªÚ©Ù…ÛŒÙ„ job Ø¨Ù‡ Ù¾Ø§ÛŒØ§Ù† Ø±Ø³ÛØ¯.");
+    throw new PipelineRequestError("زمان انتظار برای تکمیل Job به پایان رسید.");
   }
 
   private uploadToBackend(

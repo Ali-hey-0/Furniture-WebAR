@@ -18,7 +18,10 @@ import {
   ManifestValidationError,
   parseManifest
 } from "@/lib/manifestParser";
-import { readSharedManifest } from "@/lib/shareManifest";
+import {
+  readSharedManifest,
+  resolveManifestForMobile
+} from "@/lib/shareManifest";
 import { useConfiguratorStore } from "@/store/useConfiguratorStore";
 
 const ACCEPTED_FILE_EXTENSIONS = new Set([
@@ -93,9 +96,6 @@ export default function ConfiguratorDashboard() {
         operatorWidth.trim(),
         operatorHeight.trim()
       ];
-      if (rawValues.every((value) => value.length === 0)) {
-        return undefined;
-      }
       if (rawValues.some((value) => value.length === 0)) {
         throw new Error(
           "برای مقیاس دقیق، طول، عرض و ارتفاع را کامل وارد کنید."
@@ -123,13 +123,21 @@ export default function ConfiguratorDashboard() {
   const commitManifest = useCallback(
     (raw: unknown) => {
       const parsed = parseManifest(raw);
-      if (!parsed.qa_passed) {
+      const publicManifest =
+        typeof window === "undefined"
+          ? parsed
+          : resolveManifestForMobile(
+              parsed,
+              window.location.href,
+              process.env.NEXT_PUBLIC_ASSET_URL
+            );
+      if (!publicManifest.qa_passed) {
         throw new ManifestValidationError(
           "manifest.qa_passed",
           "only QA-approved assets can enter the renderer"
         );
       }
-      setManifest(parsed);
+      setManifest(publicManifest);
       setError(null);
       setLoadingState(false, "آماده", 100);
       setShowImport(false);
@@ -556,8 +564,7 @@ export default function ConfiguratorDashboard() {
                 <p className="eyebrow">کالیبراسیون مقیاس ۱:۱</p>
                 <h2 id="operator-dimensions-title">ابعاد واقعی محصول</h2>
                 <small>
-                  اختیاری؛ برای مقیاس دقیق AR هر سه مقدار را بر حسب سانتی‌متر
-                  وارد کنید.
+                  برای مقیاس دقیق AR، هر سه مقدار را بر حسب سانتی‌متر وارد کنید.
                 </small>
               </div>
               <div className="operator-dimensions-grid">
@@ -571,6 +578,7 @@ export default function ConfiguratorDashboard() {
                     step="0.1"
                     inputMode="decimal"
                     value={operatorLength}
+                    required
                     onChange={(event) =>
                       setOperatorLength(event.target.value)
                     }
@@ -590,6 +598,7 @@ export default function ConfiguratorDashboard() {
                     step="0.1"
                     inputMode="decimal"
                     value={operatorWidth}
+                    required
                     onChange={(event) =>
                       setOperatorWidth(event.target.value)
                     }
@@ -609,6 +618,7 @@ export default function ConfiguratorDashboard() {
                     step="0.1"
                     inputMode="decimal"
                     value={operatorHeight}
+                    required
                     onChange={(event) =>
                       setOperatorHeight(event.target.value)
                     }

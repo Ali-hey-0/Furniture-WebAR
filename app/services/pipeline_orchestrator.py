@@ -216,6 +216,160 @@ class PipelineOrchestrator:
         )
         return dict(zip(map_types, compressed_values))
 
+    @staticmethod
+    def _resize_texture_png(image_bytes: bytes, maximum_dimension: int) -> bytes:
+        """Resize one source PBR map without carrying source metadata.
+
+        This is used only by the aggregate payload guard. The normal and ORM
+        maps remain three-channel RGB images; resizing does not change their
+        channel contract.
+        """
+
+        if maximum_dimension < 64:
+            raise ValueError("maximum_dimension must be at least 64")
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            source.load()
+            image = ImageOps.exif_transpose(source).convert("RGB")
+        try:
+            if max(image.size) > maximum_dimension:
+                resampling = getattr(Image, "Resampling", Image).LANCZOS
+                image.thumbnail(
+                    (maximum_dimension, maximum_dimension),
+                    resample=resampling,
+                )
+            output = io.BytesIO()
+            image.save(
+                output,
+                format="PNG",
+                optimize=True,
+                compress_level=9,
+            )
+            return output.getvalue()
+        finally:
+            image.close()
+
+    @staticmethod
+    def _delivery_zone_maps(
+        compressed_zone_maps: Dict[str, Dict[str, bytes]]
+    ) -> Dict[str, Dict[str, bytes]]:
+        """Convert marked offline KTX2 wrappers to their browser PNG payload."""
+
+        return {
+            zone_name: {
+                map_type: (
+                    extract_fallback_png(texture_bytes)
+                    if is_fallback_ktx2(texture_bytes)
+                    else texture_bytes
+                )
+                for map_type, texture_bytes in zone_maps.items()
+            }
+            for zone_name, zone_maps in compressed_zone_maps.items()
+        }
+
+    @staticmethod
+    def _payload_size_bytes(
+        geometry_bytes: bytes,
+        delivery_zone_maps: Dict[str, Dict[str, bytes]],
+    ) -> int:
+        return len(geometry_bytes) + sum(
+            len(texture_bytes)
+            for zone_maps in delivery_zone_maps.values()
+            for texture_bytes in zone_maps.values()
+        )
+
+    async def _fit_texture_budget(
+        self,
+        geometry_bytes: bytes,
+        source_zone_maps: Dict[str, Dict[str, bytes]],
+        compressed_zone_maps: Dict[str, Dict[str, bytes]],
+    ) -> Tuple[Dict[str, Dict[str, bytes]], Dict[str, Dict[str, bytes]]]:
+        """Downsample and recompress PBR maps until the 5MB gate is met.
+
+        Tripo can return large source textures while a local deployment may
+        not have ``toktx``/``basisu`` installed, in which case the marked PNG
+        KTX2 fallback is delivered. Recompressing the original PNG maps at a
+        smaller resolution is deterministic and preserves the PBR channel
+        mapping while keeping the strict aggregate budget enforceable.
+        """
+
+        delivery_zone_maps = self._delivery_zone_maps(compressed_zone_maps)
+        original_total = self._payload_size_bytes(
+            geometry_bytes, delivery_zone_maps
+        )
+        maximum_total = self.settings.QA_MAX_TOTAL_BYTES
+        if original_total <= maximum_total:
+            return compressed_zone_maps, delivery_zone_maps
+
+        best_compressed = compressed_zone_maps
+        best_delivery = delivery_zone_maps
+        best_total = original_total
+        # Preserve as much detail as possible, then use a compact 128px map
+        # before allowing the QA gate to reject an oversized geometry itself.
+        target_dimensions = (1024, 768, 512, 384, 256, 128, 64)
+        for target_dimension in target_dimensions:
+            if not source_zone_maps:
+                break
+            try:
+                candidate_values = await asyncio.gather(
+                    *(
+                        self._compress_maps(
+                            {
+                                map_type: self._resize_texture_png(
+                                    map_bytes, target_dimension
+                                )
+                                for map_type, map_bytes in zone_maps.items()
+                            }
+                        )
+                        for zone_maps in source_zone_maps.values()
+                    )
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "Texture budget recompression attempt failed",
+                    extra={
+                        "event": "texture_budget_recompression_failed",
+                        "target_dimension": target_dimension,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                continue
+
+            candidate_compressed = dict(
+                zip(source_zone_maps.keys(), candidate_values)
+            )
+            candidate_delivery = self._delivery_zone_maps(
+                candidate_compressed
+            )
+            candidate_total = self._payload_size_bytes(
+                geometry_bytes, candidate_delivery
+            )
+            if candidate_total < best_total:
+                best_compressed = candidate_compressed
+                best_delivery = candidate_delivery
+                best_total = candidate_total
+            LOGGER.info(
+                "Texture maps resized for aggregate payload budget",
+                extra={
+                    "event": "texture_budget_recompressed",
+                    "target_dimension": target_dimension,
+                    "payload_bytes": candidate_total,
+                    "budget_bytes": maximum_total,
+                },
+            )
+            if candidate_total <= maximum_total:
+                return candidate_compressed, candidate_delivery
+
+        LOGGER.warning(
+            "Texture maps remain above aggregate payload budget after resizing",
+            extra={
+                "event": "texture_budget_exhausted",
+                "original_payload_bytes": original_total,
+                "best_payload_bytes": best_total,
+                "budget_bytes": maximum_total,
+            },
+        )
+        return best_compressed, best_delivery
+
     @classmethod
     def _create_procedural_pbr_maps(cls) -> Dict[str, bytes]:
         """Create deterministic neutral material maps independent of input."""
@@ -781,21 +935,37 @@ class PipelineOrchestrator:
         zone_names = self._geometry_zone_names(processed_geometry)
         event_loop = asyncio.get_running_loop()
         report("materials", 62, "extracting PBR material maps")
+        source_zone_maps = {}  # type: Dict[str, Dict[str, bytes]]
         try:
-            extracted_maps = await asyncio.gather(
-                *(
-                    event_loop.run_in_executor(
-                        None,
-                        self._extract_pbr_maps,
-                        source_images[0],
-                        normalized_category,
-                        "legs" if zone_name == "zone_legs" else "body",
+            # PBR extraction is CPU- and memory-intensive at 2K resolution.
+            # Process zones serially so a 2 GB backend container does not
+            # allocate two complete LAB/normal/ORM working sets at once.
+            zone_pbr_maps = {}  # type: Dict[str, Dict[str, bytes]]
+            for zone_index, zone_name in enumerate(zone_names):
+                if zone_index:
+                    report(
+                        "materials",
+                        min(75, 62 + int(13 * zone_index / len(zone_names))),
+                        "extracting PBR map for {0}".format(zone_name),
                     )
-                    for zone_name in zone_names
+                zone_pbr_maps[zone_name] = await event_loop.run_in_executor(
+                    None,
+                    self._extract_pbr_maps,
+                    source_images[0],
+                    normalized_category,
+                    "legs" if zone_name == "zone_legs" else "body",
                 )
-            )
-            zone_pbr_maps = dict(zip(zone_names, extracted_maps))
+            source_zone_maps = zone_pbr_maps
         except Exception as exc:
+            LOGGER.exception(
+                "PBR material extraction failed",
+                extra={
+                    "event": "texture_pipeline_failed",
+                    "stage": "extraction",
+                    "error_type": type(exc).__name__,
+                    "zone_names": zone_names,
+                },
+            )
             if not self.settings.FALLBACK_TO_MOCK:
                 raise PipelineExecutionError(
                     "texture", type(exc).__name__
@@ -808,6 +978,11 @@ class PipelineOrchestrator:
                     "error_message": str(exc),
                 },
             )
+            procedural_maps = self._create_procedural_pbr_maps()
+            source_zone_maps = {
+                zone_name: dict(procedural_maps)
+                for zone_name in zone_names
+            }
             fallback_maps = await self._create_compressed_texture_fallback(exc)
             compressed_zone_maps = {
                 zone_name: dict(fallback_maps) for zone_name in zone_names
@@ -824,6 +999,15 @@ class PipelineOrchestrator:
                     zip(zone_names, compressed_values)
                 )
             except Exception as exc:
+                LOGGER.exception(
+                    "PBR texture compression failed",
+                    extra={
+                        "event": "texture_pipeline_failed",
+                        "stage": "compression",
+                        "error_type": type(exc).__name__,
+                        "zone_names": zone_names,
+                    },
+                )
                 if not self.settings.FALLBACK_TO_MOCK:
                     raise PipelineExecutionError(
                         "texture", type(exc).__name__
@@ -848,17 +1032,13 @@ class PipelineOrchestrator:
                 }
 
         report("quality", 80, "validating WebAR delivery budget")
-        delivery_zone_maps = {
-            zone_name: {
-                map_type: (
-                    extract_fallback_png(texture_bytes)
-                    if is_fallback_ktx2(texture_bytes)
-                    else texture_bytes
-                )
-                for map_type, texture_bytes in zone_maps.items()
-            }
-            for zone_name, zone_maps in compressed_zone_maps.items()
-        }
+        compressed_zone_maps, delivery_zone_maps = (
+            await self._fit_texture_budget(
+                processed_geometry,
+                source_zone_maps,
+                compressed_zone_maps,
+            )
+        )
         geometry_result = self.qa_validator.validate_geometry(
             processed_geometry
         )

@@ -17,6 +17,7 @@ import { useConfiguratorStore } from "@/store/useConfiguratorStore";
 interface ModelZoneProps {
   manifest: ConfiguratorManifest;
   onError?: (message: string) => void;
+  loadAttempt?: number;
 }
 
 interface LoadedMaps {
@@ -95,8 +96,23 @@ function applyMaps(
   }
 }
 
-export function ModelZone({ manifest, onError }: ModelZoneProps) {
-  const gltf = useGLTF(manifest.geometry_url);
+function modelUrlForAttempt(url: string, attempt: number): string {
+  if (attempt <= 0) {
+    return url;
+  }
+  const parsed = new URL(url, window.location.href);
+  parsed.searchParams.set("ar_retry", String(attempt));
+  return parsed.toString();
+}
+
+export function ModelZone({
+  manifest,
+  onError,
+  loadAttempt = 0
+}: ModelZoneProps) {
+  const gltf = useGLTF(
+    modelUrlForAttempt(manifest.geometry_url, loadAttempt)
+  );
   const gl = useThree((state) => state.gl);
   const invalidate = useThree((state) => state.invalidate);
   const zoneMaterials = useConfiguratorStore((state) => state.zoneMaterials);

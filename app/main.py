@@ -769,6 +769,17 @@ async def process_pipeline(
                 raise ValueError(
                     "dimensions must be valid centimetre dimension JSON"
                 ) from exc
+        if (
+            settings.REQUIRE_OPERATOR_DIMENSIONS
+            and parsed_operator_dimensions is None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=_error_detail(
+                    GeometryErrorCode.QA_FAILED,
+                    "physical dimensions are required for a 1:1 calibrated asset",
+                ),
+            )
 
         async def execute_pipeline(
             report: ProgressReporter,

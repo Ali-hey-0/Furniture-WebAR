@@ -8,6 +8,7 @@ interface ModelViewerAttributes
   extends DetailedHTMLProps<HTMLAttributes<HTMLElement>, HTMLElement> {
   ref?: Ref<HTMLElement>;
   src?: string;
+  crossorigin?: "anonymous" | "use-credentials";
   "ios-src"?: string;
   alt?: string;
   ar?: boolean;

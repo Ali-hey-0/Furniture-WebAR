@@ -266,6 +266,20 @@ class AlwaysFailingTextureCompressor:
         raise RuntimeError("synthetic KTX2 encoder failure")
 
 
+class BudgetAwareTextureCompressor:
+    async def compress_pbr_map(
+        self, image_bytes: bytes, map_type: str = "albedo"
+    ) -> bytes:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            width, height = image.size
+        return build_fallback_ktx2(
+            image_bytes,
+            width=width,
+            height=height,
+            map_type=map_type,
+        )
+
+
 class StorageStub:
     def __init__(self, events: List[str]) -> None:
         self.events = events
@@ -447,6 +461,42 @@ def test_qa_failure_prevents_all_storage_uploads() -> None:
 
     assert storage.uploads == []
     assert "upload" not in events
+
+
+def test_texture_budget_downsamples_marked_fallback_maps() -> None:
+    settings = Settings(_env_file=None, QA_MAX_TOTAL_BYTES=100_000)
+    orchestrator = PipelineOrchestrator(
+        geometry_generator=SimpleNamespace(),
+        blender_pipeline=SimpleNamespace(),
+        texture_compressor=BudgetAwareTextureCompressor(),
+        qa_validator=SimpleNamespace(),
+        storage_service=SimpleNamespace(),
+        settings=settings,
+    )
+    random_map = np.random.default_rng(42).integers(
+        0, 256, (512, 512, 3), dtype=np.uint8
+    )
+    source_bytes = PipelineOrchestrator._array_to_png_bytes(random_map)
+    source_zone_maps = {
+        "zone_body": {
+            "albedo": source_bytes,
+            "normal": source_bytes,
+            "orm": source_bytes,
+        }
+    }
+
+    async def scenario() -> Any:
+        compressed = await orchestrator._compress_maps(source_zone_maps["zone_body"])
+        return await orchestrator._fit_texture_budget(
+            build_minimal_triangle_glb(),
+            source_zone_maps,
+            {"zone_body": compressed},
+        )
+
+    _, delivery = asyncio.run(scenario())
+    assert orchestrator._payload_size_bytes(
+        build_minimal_triangle_glb(), delivery
+    ) <= settings.QA_MAX_TOTAL_BYTES
 
 
 def test_missing_body_zone_is_rejected_before_publication() -> None:
@@ -682,6 +732,31 @@ def test_pipeline_job_reports_failed_status_without_500() -> None:
     assert result["status"] == "failed"
     assert result["manifest"] is None
     assert "RuntimeError" in result["error"]
+
+
+def test_production_dimension_gate_rejects_uncalibrated_upload() -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        _env_file=None,
+        ENVIRONMENT="production",
+        REQUIRE_OPERATOR_DIMENSIONS=True,
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/pipeline/process",
+                files={
+                    "image": (
+                        "chair.png",
+                        _source_png(),
+                        "image/png",
+                    )
+                },
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "qa_failed"
 
 
 def test_pipeline_endpoint_accepts_repeated_multiview_files() -> None:

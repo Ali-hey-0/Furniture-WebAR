@@ -31,7 +31,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     ENVIRONMENT=production \
-    PATH=/opt/blender:/usr/local/bin:/usr/bin:/bin \
+    PATH=/opt/blender:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
     BLENDER_EXECUTABLE_PATH=/opt/blender/blender \
     MAX_BLENDER_WORKERS=1 \
     HOME=/tmp/blender-home \
@@ -40,6 +40,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
+      passwd \
       libegl1 \
       libgl1 \
       libglib2.0-0 \
