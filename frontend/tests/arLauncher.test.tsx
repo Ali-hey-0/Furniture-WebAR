@@ -151,6 +151,36 @@ describe("AR platform contracts", () => {
       "https://arcore-assets-test.storage.c2.liara.site/maps/albedo.ktx2"
     );
   });
+
+  it("can route configured Liara assets through the same-origin proxy", () => {
+    vi.stubEnv("NEXT_PUBLIC_ASSET_PROXY_ENABLED", "true");
+    const shared = resolveManifestForMobile(
+      {
+        ...manifest,
+        geometry_url:
+          "https://arcore-assets-test.storage.c2.liara.site/models/model.glb",
+        zones: {
+          zone_body: {
+            albedo_url:
+              "https://arcore-assets-test.storage.c2.liara.site/maps/albedo.ktx2",
+            normal_url:
+              "https://arcore-assets-test.storage.c2.liara.site/maps/normal.ktx2",
+            orm_url:
+              "https://arcore-assets-test.storage.c2.liara.site/maps/orm.ktx2"
+          }
+        }
+      },
+      "https://ar.mezon-mahsa.ir/",
+      "https://arcore-assets-test.storage.c2.liara.site"
+    );
+
+    expect(shared.geometry_url).toBe(
+      "https://ar.mezon-mahsa.ir/api/assets/models/model.glb"
+    );
+    expect(shared.zones.zone_body?.albedo_url).toBe(
+      "https://ar.mezon-mahsa.ir/api/assets/maps/albedo.ktx2"
+    );
+  });
 });
 
 describe("ARLauncher", () => {

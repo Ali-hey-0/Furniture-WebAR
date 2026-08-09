@@ -2,6 +2,7 @@ import { parseManifest } from "@/lib/manifestParser";
 import type { ConfiguratorManifest } from "@/lib/types";
 
 const MAX_ENCODED_MANIFEST_LENGTH = 8192;
+const ASSET_PROXY_PREFIX = "/api/assets";
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -78,6 +79,47 @@ function isLoopbackHostname(hostname: string): boolean {
     normalized === "127.0.0.1" ||
     normalized === "::1"
   );
+}
+
+function assetProxyEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_ASSET_PROXY_ENABLED === "true";
+}
+
+function rewriteToSameOriginAssetProxy(
+  sourceUrl: URL,
+  viewerUrl: URL,
+  assetBaseUrl?: string
+): string | null {
+  if (!assetProxyEnabled() || !assetBaseUrl?.trim()) {
+    return null;
+  }
+  let configuredBase: URL;
+  try {
+    configuredBase = new URL(assetBaseUrl);
+  } catch {
+    return null;
+  }
+  if (sourceUrl.origin !== configuredBase.origin) {
+    return null;
+  }
+
+  const configuredPath = configuredBase.pathname.replace(/\/+$/, "");
+  let keyPath = sourceUrl.pathname;
+  if (configuredPath && configuredPath !== "/") {
+    if (!sourceUrl.pathname.startsWith(`${configuredPath}/`)) {
+      return null;
+    }
+    keyPath = sourceUrl.pathname.slice(configuredPath.length);
+  }
+  if (!keyPath.startsWith("/") || keyPath === "/") {
+    return null;
+  }
+  const proxied = new URL(
+    `${ASSET_PROXY_PREFIX}${keyPath}`,
+    viewerUrl.origin
+  );
+  proxied.search = sourceUrl.search;
+  return proxied.toString();
 }
 
 /**
@@ -164,7 +206,20 @@ function resolveSharedAssetUrl(
     assetBaseUrl
   );
   if (liaraVirtualUrl) {
-    return liaraVirtualUrl;
+    const proxied = rewriteToSameOriginAssetProxy(
+      new URL(liaraVirtualUrl),
+      viewerUrl,
+      assetBaseUrl
+    );
+    return proxied ?? liaraVirtualUrl;
+  }
+  const proxied = rewriteToSameOriginAssetProxy(
+    sourceUrl,
+    viewerUrl,
+    assetBaseUrl
+  );
+  if (proxied) {
+    return proxied;
   }
   if (
     sourceUrl.protocol === "https:" ||
