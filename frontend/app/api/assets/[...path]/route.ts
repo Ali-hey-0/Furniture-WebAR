@@ -46,6 +46,30 @@ function upstreamAssetUrl(key: string): URL {
   return new URL(path, base.origin);
 }
 
+function internalAssetUrl(key: string): URL | null {
+  const configured = process.env.ASSET_PROXY_UPSTREAM?.trim();
+  const pipeline = process.env.PIPELINE_API_URL?.trim();
+  const raw = configured || pipeline;
+  if (!raw) {
+    return null;
+  }
+  try {
+    const base = new URL(raw);
+    if (base.protocol !== "http:" && base.protocol !== "https:") {
+      return null;
+    }
+    // PIPELINE_API_URL normally ends in /api/v1/pipeline/process.  Use only
+    // its origin so a deployment can also provide an explicit upstream path.
+    const configuredPath = configured
+      ? base.pathname.replace(/\/+$/, "")
+      : "/api/v1/assets";
+    const path = `${configuredPath}/${key}`.replace(/\/+/g, "/");
+    return new URL(path, base.origin);
+  } catch {
+    return null;
+  }
+}
+
 function responseHeaders(upstream: Response): Headers {
   const headers = new Headers();
   for (const name of [
@@ -134,26 +158,46 @@ async function proxyAsset(
     }
   }
 
-  try {
-    const upstream = await fetch(target, {
-      method,
-      headers: requestHeaders,
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000)
-    });
-    return new NextResponse(method === "HEAD" ? null : upstream.body, {
-      status: upstream.status,
-      headers: responseHeaders(upstream)
-    });
-  } catch (error) {
-    console.error("Asset proxy failed", {
-      key,
-      error: error instanceof Error ? error.message : String(error)
-    });
-    return NextResponse.json(
-      { detail: "The requested asset is temporarily unavailable." },
-      { status: 502 }
-    );
+  const candidates = [internalAssetUrl(key), target].filter(
+    (candidate): candidate is URL => candidate !== null
+  );
+  let lastError: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const upstream = await fetch(candidate, {
+        method,
+        headers: requestHeaders,
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000)
+      });
+      if (upstream.ok || upstream.status === 304 || upstream.status === 206) {
+        return new NextResponse(method === "HEAD" ? null : upstream.body, {
+          status: upstream.status,
+          headers: responseHeaders(upstream)
+        });
+      }
+      // Preserve upstream 4xx/5xx responses rather than hiding a real object
+      // store error behind a generic proxy failure.
+      return new NextResponse(method === "HEAD" ? null : upstream.body, {
+        status: upstream.status,
+        headers: responseHeaders(upstream)
+      });
+    } catch (error) {
+      lastError = error;
+      console.warn("Asset proxy candidate failed", {
+        key,
+        target: candidate.toString(),
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
   }
+  console.error("Asset proxy failed", {
+    key,
+    error: lastError instanceof Error ? lastError.message : String(lastError)
+  });
+  return NextResponse.json(
+    { detail: "The requested asset is temporarily unavailable." },
+    { status: 502 }
+  );
 }

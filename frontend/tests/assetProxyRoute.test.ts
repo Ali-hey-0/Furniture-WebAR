@@ -95,4 +95,27 @@ describe("same-origin asset proxy", () => {
     expect(unsafe.status).toBe(400);
     expect(upstream).toHaveBeenCalledOnce();
   });
+
+  it("prefers the authenticated backend asset endpoint in production", async () => {
+    vi.stubEnv("NEXT_PUBLIC_ASSET_URL", "https://public.example");
+    vi.stubEnv("PIPELINE_API_URL", "http://backend:8000/api/v1/pipeline/process");
+    const upstream = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(
+        "http://backend:8000/api/v1/assets/models/chair/model.glb"
+      );
+      return new Response(new Uint8Array([0x67, 0x6c, 0x54, 0x46]), {
+        status: 200,
+        headers: { "Content-Type": "model/gltf-binary" }
+      });
+    });
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await GET(
+      new Request("https://ar.mezon-mahsa.ir/api/assets/models/chair/model.glb"),
+      { params: Promise.resolve({ path: ["models", "chair", "model.glb"] }) }
+    );
+
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
 });

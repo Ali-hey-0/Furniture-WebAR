@@ -55,7 +55,11 @@ from app.services.pipeline_orchestrator import (
     PipelineQAFailure,
 )
 from app.services.qa_validator import QAGateValidator
-from app.services.storage_service import StorageService
+from app.services.storage_service import (
+    StorageAssetNotFound,
+    StorageAssetReadError,
+    StorageService,
+)
 from app.services.texture_service import (
     KTX2CompressionService,
     TextureCompressionError,
@@ -233,6 +237,15 @@ def get_material_bake_service(request: Request) -> MaterialBakeService:
     return service
 
 
+def get_storage_service(request: Request) -> StorageService:
+    """Return the shared authenticated object-storage service."""
+
+    service = getattr(request.app.state, "storage_service", None)
+    if service is None:
+        raise RuntimeError("storage service is not initialized")
+    return service
+
+
 def _error_detail(code: GeometryErrorCode, message: str) -> dict:
     return {"code": code.value, "message": message}
 
@@ -275,6 +288,75 @@ async def _read_upload_with_limit(
 @app.get("/health", response_model=HealthResponse)
 async def health_check() -> HealthResponse:
     return HealthResponse(status="ok")
+
+
+@app.api_route(
+    "/api/v1/assets/{asset_key:path}",
+    methods=["GET", "HEAD"],
+    response_class=Response,
+    include_in_schema=False,
+)
+async def download_asset(
+    asset_key: str,
+    request: Request,
+    storage_service: StorageService = Depends(get_storage_service),
+) -> Response:
+    """Serve immutable GLB/USDZ/PBR objects through the authenticated backend.
+
+    The browser-facing Next.js process cannot reliably reach every S3 endpoint
+    from an isolated container.  Keeping this hop inside FastAPI means the
+    already-working boto3 connection is reused and no storage credentials are
+    ever exposed to the browser.
+    """
+
+    try:
+        asset = await storage_service.download_bytes(
+            asset_key,
+            range_header=request.headers.get("range"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=416, detail=str(exc)) from exc
+    except StorageAssetNotFound as exc:
+        raise HTTPException(status_code=404, detail="asset not found") from exc
+    except StorageAssetReadError as exc:
+        LOGGER.exception(
+            "Asset download failed",
+            extra={
+                "event": "asset_download_failed",
+                "asset_key": asset_key,
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=502, detail="asset storage is temporarily unavailable"
+        ) from exc
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "Content-Disposition": "inline",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Range, If-None-Match, If-Modified-Since",
+        "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range, ETag",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+    }
+    if asset.etag:
+        headers["ETag"] = asset.etag
+    if asset.last_modified:
+        headers["Last-Modified"] = asset.last_modified
+    if asset.content_range:
+        headers["Content-Range"] = asset.content_range
+    if asset.total_length is not None:
+        headers["Content-Length"] = str(
+            len(asset.data) if asset.status_code == 206 else asset.total_length
+        )
+    return Response(
+        content=None if request.method == "HEAD" else asset.data,
+        status_code=asset.status_code,
+        media_type=asset.content_type,
+        headers=headers,
+    )
 
 
 @app.post(

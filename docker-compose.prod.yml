@@ -110,6 +110,7 @@ services:
         NEXT_PUBLIC_PIPELINE_JOBS_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/pipeline/jobs
         NEXT_PUBLIC_AR_BAKE_API_URL: ${BACKEND_URL:-https://api.mezon-mahsa.ir}/api/v1/ar/bake-configured-asset
         NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK: ${NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK:-false}
+        NEXT_PUBLIC_PIPELINE_TIMEOUT_MS: ${NEXT_PUBLIC_PIPELINE_TIMEOUT_MS:-900000}
     environment:
       NODE_ENV: production
       PIPELINE_API_URL: http://backend:8000/api/v1/pipeline/process

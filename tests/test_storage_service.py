@@ -29,8 +29,9 @@ def _settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 
 class RecordingS3Client:
-    def __init__(self, fail_upload: bool = False) -> None:
+    def __init__(self, fail_upload: bool = False, object_bytes: bytes = b"") -> None:
         self.fail_upload = fail_upload
+        self.object_bytes = object_bytes
         self.put_calls = []  # type: List[Dict[str, Any]]
         self.presigned_calls = []  # type: List[Dict[str, Any]]
         self.closed = False
@@ -40,6 +41,16 @@ class RecordingS3Client:
         if self.fail_upload:
             raise OSError("R2 offline")
         return {"ETag": '"test-etag"'}
+
+    def get_object(self, **kwargs: Any) -> Dict[str, Any]:
+        if not self.object_bytes:
+            raise RuntimeError("NoSuchKey")
+        return {
+            "Body": type("Body", (), {"read": lambda _self: self.object_bytes})(),
+            "ContentLength": len(self.object_bytes),
+            "ContentType": "model/gltf-binary",
+            "ETag": '"asset-etag"',
+        }
 
     def generate_presigned_url(
         self,
@@ -215,6 +226,28 @@ def test_storage_service_closes_initialized_client(tmp_path: Path) -> None:
     asyncio.run(service.aclose())
 
     assert client.closed
+
+
+def test_s3_download_returns_binary_asset_and_http_metadata(tmp_path: Path) -> None:
+    client = RecordingS3Client(object_bytes=b"glTF-binary")
+    service = StorageService(
+        settings=_settings(
+            tmp_path,
+            R2_ENDPOINT_URL="https://storage.example",
+            R2_ACCESS_KEY_ID="access-id",
+            R2_SECRET_ACCESS_KEY="secret-key",
+        ),
+        s3_client=client,
+    )
+
+    asset = asyncio.run(
+        service.download_bytes("models/model-1/geometry/model.glb")
+    )
+
+    assert asset.data == b"glTF-binary"
+    assert asset.content_type == "model/gltf-binary"
+    assert asset.status_code == 200
+    assert asset.etag == '"asset-etag"'
 def test_host_only_local_storage_base_url_uses_static_mount() -> None:
     settings = Settings(
         LOCAL_STORAGE_BASE_URL="http://localhost:8000"

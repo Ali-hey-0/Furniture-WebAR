@@ -23,7 +23,10 @@ const DEVELOPMENT_BAKE_URL =
   "http://127.0.0.1:8000/api/v1/ar/bake-configured-asset";
 const PRODUCTION_BAKE_URL = "/api/ar/bake-configured-asset";
 const DEFAULT_FALLBACK_MANIFEST_URL = "/mocks/fallback_manifest.json";
-const DEFAULT_TIMEOUT_MS = 300_000;
+// Tripo/Meshy jobs can legitimately take several minutes on a CPU-only VPS.
+// The upload itself returns 202 immediately; this deadline only bounds the
+// client-side polling window and is configurable for staging/OAT.
+const DEFAULT_TIMEOUT_MS = 900_000;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 60 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 8;
@@ -42,6 +45,17 @@ function localFallbackEnabled(): boolean {
   // Local preview fallback is useful for development, but returning a
   // different furniture item from a production upload is unsafe for OAT.
   return process.env.NEXT_PUBLIC_ENABLE_LOCAL_FALLBACK?.trim().toLowerCase() !== "false";
+}
+
+function configuredPipelineTimeoutMs(): number {
+  const raw = process.env.NEXT_PUBLIC_PIPELINE_TIMEOUT_MS?.trim();
+  if (!raw) {
+    return DEFAULT_TIMEOUT_MS;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 30_000
+    ? Math.min(parsed, 1_800_000)
+    : DEFAULT_TIMEOUT_MS;
 }
 
 export interface PipelineApiClientOptions {
@@ -310,7 +324,7 @@ export class PipelineApiClient {
     this.bakeEndpoint = options.bakeEndpoint ?? defaultBakeEndpoint();
     this.fallbackManifestUrl =
       options.fallbackManifestUrl ?? DEFAULT_FALLBACK_MANIFEST_URL;
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.timeoutMs = options.timeoutMs ?? configuredPipelineTimeoutMs();
     this.pollIntervalMs = Math.max(100, options.pollIntervalMs ?? 1000);
     this.xhrFactory =
       options.xhrFactory ??

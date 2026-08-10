@@ -6,8 +6,10 @@ import os
 import re
 import tempfile
 import threading
+import mimetypes
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
 from app.config import Settings
@@ -58,6 +60,27 @@ WINDOWS_RESERVED_NAMES = frozenset(
 
 class StorageUploadError(RuntimeError):
     """Raised when neither object storage nor local disk can persist an asset."""
+
+
+class StorageAssetNotFound(FileNotFoundError):
+    """Raised when an immutable asset key is not present in storage."""
+
+
+class StorageAssetReadError(RuntimeError):
+    """Raised when an asset cannot be read from either storage backend."""
+
+
+@dataclass(frozen=True)
+class StorageAsset:
+    """Bytes and HTTP metadata needed by the internal asset proxy."""
+
+    data: bytes
+    content_type: str
+    status_code: int = 200
+    etag: Optional[str] = None
+    last_modified: Optional[str] = None
+    content_range: Optional[str] = None
+    total_length: Optional[int] = None
 
 
 class StorageService:
@@ -436,6 +459,188 @@ class StorageService:
         )
         return local_url
 
+    @staticmethod
+    def _content_type_for_key(destination_key: str) -> str:
+        """Resolve a safe MIME type for local objects and S3 fallbacks."""
+
+        extension = Path(destination_key).suffix.lower()
+        known_types = {
+            ".glb": "model/gltf-binary",
+            ".gltf": "model/gltf+json",
+            ".usdz": "model/vnd.usdz+zip",
+            ".ktx2": "image/ktx2",
+            ".json": "application/json",
+        }
+        return known_types.get(extension) or mimetypes.guess_type(
+            destination_key
+        )[0] or "application/octet-stream"
+
+    @staticmethod
+    def _parse_range(
+        range_header: Optional[str], total_length: int
+    ) -> Optional[Tuple[int, int]]:
+        """Parse a single RFC 7233 byte range without accepting unsafe input."""
+
+        if not range_header:
+            return None
+        if total_length <= 0 or not range_header.startswith("bytes="):
+            raise ValueError("unsupported Range header")
+        value = range_header[6:].split(",", 1)[0].strip()
+        if "-" not in value:
+            raise ValueError("unsupported Range header")
+        start_text, end_text = value.split("-", 1)
+        try:
+            if not start_text:
+                suffix_length = int(end_text)
+                if suffix_length <= 0:
+                    raise ValueError
+                start = max(0, total_length - suffix_length)
+                end = total_length - 1
+            else:
+                start = int(start_text)
+                end = int(end_text) if end_text else total_length - 1
+                if start < 0 or end < start:
+                    raise ValueError
+                start = min(start, total_length - 1)
+                end = min(end, total_length - 1)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("unsupported Range header") from exc
+        return start, end
+
+    def _read_s3_sync(
+        self, destination_key: str, range_header: Optional[str]
+    ) -> StorageAsset:
+        client = self._create_s3_client()
+        request: Dict[str, str] = {
+            "Bucket": self.settings.R2_BUCKET_NAME,
+            "Key": destination_key,
+        }
+        if range_header:
+            request["Range"] = range_header
+        try:
+            response = client.get_object(**request)
+            body = response["Body"].read()
+        except Exception as exc:
+            error_code = getattr(
+                getattr(exc, "response", None), "get", lambda _key, _default=None: None
+            )("Error", {})
+            if isinstance(error_code, dict) and error_code.get("Code") in (
+                "NoSuchKey",
+                "NotFound",
+            ):
+                raise StorageAssetNotFound(destination_key) from exc
+            raise StorageAssetReadError(
+                "S3 object read failed: {0}".format(type(exc).__name__)
+            ) from exc
+        content_length = int(response.get("ContentLength", len(body)))
+        content_range = response.get("ContentRange")
+        status_code = 206 if content_range else 200
+        return StorageAsset(
+            data=body,
+            content_type=str(
+                response.get("ContentType")
+                or self._content_type_for_key(destination_key)
+            ),
+            status_code=status_code,
+            etag=response.get("ETag"),
+            last_modified=(
+                response.get("LastModified").strftime("%a, %d %b %Y %H:%M:%S GMT")
+                if response.get("LastModified") is not None
+                and hasattr(response.get("LastModified"), "strftime")
+                else None
+            ),
+            content_range=content_range,
+            total_length=content_length,
+        )
+
+    def _read_local_sync(
+        self, destination_key: str, range_header: Optional[str]
+    ) -> StorageAsset:
+        base_directory = self.local_storage_dir.resolve()
+        path = base_directory.joinpath(*PurePosixPath(destination_key).parts)
+        try:
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(base_directory)
+            if resolved.is_symlink() or not resolved.is_file():
+                raise FileNotFoundError(destination_key)
+            data = resolved.read_bytes()
+        except FileNotFoundError as exc:
+            raise StorageAssetNotFound(destination_key) from exc
+        except (OSError, ValueError) as exc:
+            raise StorageAssetReadError(
+                "local asset read failed: {0}".format(type(exc).__name__)
+            ) from exc
+        byte_range = self._parse_range(range_header, len(data))
+        if byte_range is None:
+            return StorageAsset(
+                data=data,
+                content_type=self._content_type_for_key(destination_key),
+                total_length=len(data),
+            )
+        start, end = byte_range
+        return StorageAsset(
+            data=data[start : end + 1],
+            content_type=self._content_type_for_key(destination_key),
+            status_code=206,
+            content_range="bytes {0}-{1}/{2}".format(start, end, len(data)),
+            total_length=len(data),
+        )
+
+    async def download_bytes(
+        self,
+        destination_key: str,
+        range_header: Optional[str] = None,
+    ) -> StorageAsset:
+        """Read an asset through authenticated S3, falling back to local disk."""
+
+        normalized_key = self._validate_destination_key(destination_key)
+        if range_header:
+            # Validate before dispatching to an SDK so malformed values become
+            # a deterministic 416 response instead of an opaque provider error.
+            try:
+                self._parse_range(range_header, 1)
+            except ValueError:
+                raise
+        loop = asyncio.get_running_loop()
+        if self.r2_configured:
+            try:
+                return await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, self._read_s3_sync, normalized_key, range_header
+                    ),
+                    timeout=self.settings.STORAGE_UPLOAD_TIMEOUT_SECONDS,
+                )
+            except StorageAssetNotFound:
+                if not self.settings.STORAGE_FALLBACK_TO_LOCAL:
+                    raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.warning(
+                    "S3 asset read failed; trying local fallback",
+                    extra={
+                        "event": "object_storage_read_fallback",
+                        "destination_key": normalized_key,
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc),
+                    },
+                )
+                if not self.settings.STORAGE_FALLBACK_TO_LOCAL:
+                    raise StorageAssetReadError(str(exc)) from exc
+        try:
+            return await asyncio.wait_for(
+                loop.run_in_executor(
+                    None, self._read_local_sync, normalized_key, range_header
+                ),
+                timeout=self.settings.STORAGE_UPLOAD_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (StorageAssetNotFound, ValueError):
+            raise
+        except Exception as exc:
+            raise StorageAssetReadError(str(exc)) from exc
+
     async def aclose(self) -> None:
         """Close an initialized boto3 client without blocking the event loop."""
 
@@ -450,6 +655,9 @@ class StorageService:
 
 __all__ = [
     "PROJECT_ROOT",
+    "StorageAsset",
+    "StorageAssetNotFound",
+    "StorageAssetReadError",
     "StorageService",
     "StorageUploadError",
 ]
