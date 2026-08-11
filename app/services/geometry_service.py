@@ -1187,10 +1187,15 @@ class GeometryGenerator:
         if not source_images:
             raise ValueError("source_images must not be empty")
         if len(source_images) > 4:
-            raise ValueError(
-                "Tripo multiview accepts at most four ordered views: "
-                "front, left, back, right"
+            LOGGER.warning(
+                "Tripo received more than four views; using the first four "
+                "in the declared front/left/back/right order",
+                extra={
+                    "event": "tripo_view_count_bounded",
+                    "received_views": len(source_images),
+                },
             )
+            source_images = source_images[:4]
         headers = {"Authorization": "Bearer {0}".format(api_key)}
         uploaded_files = []  # type: List[Dict[str, str]]
         for image_bytes in source_images:
@@ -1210,14 +1215,36 @@ class GeometryGenerator:
         )
         task_request = {
             "model_version": self.settings.TRIPO3D_MODEL_VERSION,
-            "face_limit": self.settings.TRIPO3D_FACE_LIMIT,
+            # P1 is explicitly capped at 20k faces by Tripo. Clamp a stale
+            # production env value instead of turning the whole job into a
+            # provider fallback; v3.x can use the configured larger budget.
+            "face_limit": (
+                min(self.settings.TRIPO3D_FACE_LIMIT, 20_000)
+                if self.settings.TRIPO3D_MODEL_VERSION.upper().startswith("P1-")
+                else self.settings.TRIPO3D_FACE_LIMIT
+            ),
             "texture": texture_enabled,
             "pbr": self.settings.TRIPO3D_PBR_ENABLED,
+            "enable_image_autofix": bool(
+                self.settings.TRIPO3D_ENABLE_IMAGE_AUTOFIX
+            ),
         }  # type: Dict[str, Any]
-        if texture_enabled:
+        model_version = self.settings.TRIPO3D_MODEL_VERSION.lower()
+        # Tripo's P1 contract deliberately has a smaller parameter surface.
+        # In particular, ``texture_quality`` is not accepted for P1 (standard
+        # texture is included in the P1 image/multiview task).  Sending the
+        # v3-only option makes an otherwise valid request fail with a generic
+        # provider validation error, which used to surface to the UI as
+        # ``asset pipeline failed during geometry``.  Only send the option for
+        # model versions whose contract documents it.
+        if texture_enabled and model_version.startswith(("v3.0-", "v3.1-")):
             task_request["texture_quality"] = (
                 self.settings.TRIPO3D_TEXTURE_QUALITY
             )
+        if model_version.startswith(("v3.0-", "v3.1-")):
+            geometry_quality = self.settings.TRIPO3D_GEOMETRY_QUALITY.strip().lower()
+            if geometry_quality in ("standard", "detailed"):
+                task_request["geometry_quality"] = geometry_quality
         if len(uploaded_files) == 1:
             task_request.update(
                 {

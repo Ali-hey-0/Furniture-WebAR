@@ -12,8 +12,13 @@ import {
 } from "react";
 import { ARLauncher } from "@/components/ar/ARLauncher";
 import { MaterialPicker } from "@/components/ui/MaterialPicker";
+import { MultiViewUploader } from "@/components/ui/MultiViewUploader";
+import { SavedModelLibrary } from "@/components/ui/SavedModelLibrary";
 import { pipelineApiClient } from "@/lib/apiClient";
-import type { OperatorDimensionsInput } from "@/lib/types";
+import type {
+  OperatorDimensionsInput,
+  ProductViewDirection
+} from "@/lib/types";
 import {
   ManifestValidationError,
   parseManifest
@@ -81,6 +86,7 @@ export default function ConfiguratorDashboard() {
   const [manifestInput, setManifestInput] = useState("");
   const [manifestUrl, setManifestUrl] = useState("");
   const [showImport, setShowImport] = useState(false);
+  const [showLibrary, setShowLibrary] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(false);
@@ -180,7 +186,10 @@ export default function ConfiguratorDashboard() {
   }, [setTheme, theme]);
 
   const processMedia = useCallback(
-    async (files: readonly File[]) => {
+    async (
+      files: readonly File[],
+      viewOrder?: readonly ProductViewDirection[]
+    ) => {
       for (const file of files) {
         validateDroppedFile(file);
       }
@@ -190,6 +199,7 @@ export default function ConfiguratorDashboard() {
       const options = {
         materialCategory: "fabric",
         ...(dimensions ? { dimensions } : {}),
+        ...(viewOrder ? { viewOrder } : {}),
         onProgress: (progress: {
           phase: string;
           message: string;
@@ -217,9 +227,12 @@ export default function ConfiguratorDashboard() {
   );
 
   const processSelectedFiles = useCallback(
-    async (files: readonly File[]) => {
+    async (
+      files: readonly File[],
+      viewOrder?: readonly ProductViewDirection[]
+    ) => {
       try {
-        await processMedia(files);
+        await processMedia(files, viewOrder);
       } catch (caught) {
         setLoadingState(false, "پردازش متوقف شد", 0);
         setError(describeError(caught));
@@ -339,6 +352,13 @@ export default function ConfiguratorDashboard() {
             onClick={toggleTheme}
           >
             {theme === "light" ? "☾" : "☀"}
+          </button>
+          <button
+            type="button"
+            className="quiet-button model-library-trigger"
+            onClick={() => setShowLibrary(true)}
+          >
+            مدل‌های ذخیره‌شده
           </button>
           <button
             type="button"
@@ -556,6 +576,14 @@ export default function ConfiguratorDashboard() {
           )}
 
           {!manifest && !showImport ? (
+            <MultiViewUploader
+              onSubmit={(files, viewOrder) =>
+                void processSelectedFiles(files, viewOrder)
+              }
+            />
+          ) : null}
+
+          {!manifest && !showImport ? (
             <section
               className="operator-dimensions"
               aria-labelledby="operator-dimensions-title"
@@ -662,6 +690,16 @@ export default function ConfiguratorDashboard() {
         <p>هندسه و متریال، مستقل و هماهنگ با یکدیگر.</p>
         <span>سقف تحویل ۵ مگابایت</span>
       </footer>
+      {showLibrary ? (
+        <SavedModelLibrary
+          onClose={() => setShowLibrary(false)}
+          onSelect={(storedManifest) => {
+            commitManifest(storedManifest);
+            setShowLibrary(false);
+            setNotice("مدل ذخیره‌شده بدون تولید دوباره از S3 بازیابی شد.");
+          }}
+        />
+      ) : null}
     </main>
   );
 }

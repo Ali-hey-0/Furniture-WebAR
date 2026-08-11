@@ -1500,6 +1500,280 @@ footer p {
   white-space: nowrap;
 }
 
+.model-library-backdrop {
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 14, 13, 0.76);
+  backdrop-filter: blur(12px);
+}
+
+.model-library {
+  width: min(980px, 100%);
+  max-height: min(760px, calc(100vh - 48px));
+  overflow: auto;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  background: var(--paper);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.32);
+}
+
+.model-library > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+
+.model-library h2 {
+  margin: 3px 0 4px;
+  font-size: 27px;
+}
+
+.model-library header small,
+.model-library-card-heading time,
+.model-library article > p {
+  color: var(--muted);
+}
+
+.model-library > header > button {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink);
+  background: transparent;
+  cursor: pointer;
+}
+
+.model-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+  gap: 14px;
+}
+
+.model-library article {
+  padding: 17px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+}
+
+.model-library-card-heading,
+.model-library dl,
+.model-library dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.model-library-card-heading {
+  margin-bottom: 13px;
+  font-size: 9px;
+}
+
+.model-library-card-heading span {
+  color: var(--sage);
+  font-weight: 800;
+}
+
+.model-library article > bdi {
+  display: block;
+  overflow: hidden;
+  margin-bottom: 15px;
+  font-family: monospace;
+  font-size: 12px;
+  direction: ltr;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-library dl {
+  margin: 0;
+  padding-block: 11px;
+  border-block: 1px solid var(--line);
+}
+
+.model-library dl > div {
+  flex-direction: column;
+}
+
+.model-library dt {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.model-library dd {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 800;
+  direction: ltr;
+}
+
+.model-library article > p {
+  min-height: 32px;
+  margin: 12px 0;
+  font-size: 9px;
+}
+
+.model-library article > button,
+.model-library-state button {
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  border-radius: 12px;
+  color: #13201c;
+  background: var(--sage);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.model-library-state {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  text-align: center;
+  color: var(--muted);
+}
+
+.model-library-state.is-error {
+  align-content: center;
+  gap: 14px;
+}
+
+.model-library-state.is-error button {
+  width: auto;
+  padding-inline: 22px;
+}
+
+.multiview-uploader {
+  max-width: 620px;
+  margin-bottom: 16px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.multiview-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.multiview-heading h2 {
+  margin: 3px 0 0;
+  font-size: 20px;
+}
+
+.multiview-heading > span {
+  padding: 6px 10px;
+  border-radius: 999px;
+  color: var(--sage);
+  background: color-mix(in srgb, var(--sage) 12%, transparent);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.multiview-uploader > p,
+.multiview-help {
+  display: block;
+  margin: 9px 0 13px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.9;
+}
+
+.multiview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.multiview-grid label {
+  min-height: 112px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 8px;
+  position: relative;
+  border: 1px dashed var(--line);
+  border-radius: 13px;
+  cursor: pointer;
+}
+
+.multiview-grid label.has-file {
+  border-style: solid;
+  border-color: var(--sage);
+}
+
+.multiview-grid input {
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  clip: rect(0, 0, 0, 0);
+}
+
+.multiview-grid img {
+  width: 100%;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.multiview-grid i {
+  color: var(--clay);
+  font-size: 24px;
+  font-style: normal;
+}
+
+.multiview-grid strong {
+  margin-top: 4px;
+  font-size: 10px;
+}
+
+.multiview-grid small {
+  width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 8px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multiview-uploader > button {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 12px;
+  color: #17201e;
+  background: var(--sage);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.multiview-uploader > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+.multiview-help {
+  margin-bottom: 0;
+}
+
 @media (max-width: 1050px) {
   .workspace {
     grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.85fr);
@@ -1531,7 +1805,7 @@ footer p {
     padding-block: 12px;
   }
 
-  .quiet-button,
+  .quiet-button:not(.model-library-trigger),
   .model-badge {
     display: none;
   }

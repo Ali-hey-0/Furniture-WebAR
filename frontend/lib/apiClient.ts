@@ -7,6 +7,9 @@ import type {
   PipelineJobAccepted,
   PipelineJobResult,
   PipelineProcessResult,
+  ProductCatalogResponse,
+  ProductViewDirection,
+  StoredProduct,
   UploadProgress
 } from "@/lib/types";
 
@@ -63,6 +66,7 @@ export interface PipelineApiClientOptions {
   jobEndpoint?: string;
   arExportEndpoint?: string;
   bakeEndpoint?: string;
+  catalogEndpoint?: string;
   fallbackManifestUrl?: string;
   timeoutMs?: number;
   pollIntervalMs?: number;
@@ -74,6 +78,7 @@ export interface PipelineApiClientOptions {
 export interface ProcessImageOptions {
   materialCategory?: string;
   dimensions?: OperatorDimensionsInput;
+  viewOrder?: readonly ProductViewDirection[];
   onProgress?: (progress: UploadProgress) => void;
 }
 
@@ -309,6 +314,7 @@ export class PipelineApiClient {
   private readonly jobEndpoint: string;
   private readonly arExportEndpoint: string;
   private readonly bakeEndpoint: string;
+  private readonly catalogEndpoint: string;
   private readonly fallbackManifestUrl: string;
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
@@ -322,6 +328,7 @@ export class PipelineApiClient {
     this.arExportEndpoint =
       options.arExportEndpoint ?? defaultARExportEndpoint();
     this.bakeEndpoint = options.bakeEndpoint ?? defaultBakeEndpoint();
+    this.catalogEndpoint = options.catalogEndpoint ?? "/api/models";
     this.fallbackManifestUrl =
       options.fallbackManifestUrl ?? DEFAULT_FALLBACK_MANIFEST_URL;
     this.timeoutMs = options.timeoutMs ?? configuredPipelineTimeoutMs();
@@ -442,6 +449,36 @@ export class PipelineApiClient {
     options: ProcessImageOptions = {}
   ): Promise<PipelineProcessResult> {
     return this.processFiles([file], options);
+  }
+
+  async listStoredModels(limit = 24): Promise<StoredProduct[]> {
+    const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit)));
+    const endpoint = new URL(
+      this.catalogEndpoint,
+      typeof window === "undefined" ? "http://localhost" : window.location.origin
+    );
+    endpoint.searchParams.set("limit", String(boundedLimit));
+    const requestUrl = this.catalogEndpoint.startsWith("http")
+      ? endpoint.toString()
+      : `${endpoint.pathname}${endpoint.search}`;
+    const response = await this.fetcher(requestUrl, {
+      headers: { Accept: "application/json" },
+      cache: "no-store"
+    });
+    if (!response.ok) {
+      throw new PipelineRequestError(
+        `دریافت کتابخانه مدل‌ها با خطای HTTP ${response.status} روبه‌رو شد.`,
+        response.status
+      );
+    }
+    const payload = (await response.json()) as Partial<ProductCatalogResponse>;
+    if (!Array.isArray(payload.items)) {
+      throw new PipelineRequestError("پاسخ کتابخانه مدل‌ها معتبر نیست.");
+    }
+    return payload.items.map((item) => ({
+      ...item,
+      manifest: parseManifest(item.manifest)
+    }));
   }
 
   async processFiles(
@@ -612,6 +649,9 @@ export class PipelineApiClient {
           "dimensions",
           JSON.stringify(options.dimensions)
         );
+      }
+      if (options.viewOrder) {
+        formData.append("view_order", JSON.stringify(options.viewOrder));
       }
 
       xhr.open("POST", this.endpoint, true);

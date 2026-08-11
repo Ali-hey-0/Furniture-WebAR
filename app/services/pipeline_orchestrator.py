@@ -768,11 +768,29 @@ class PipelineOrchestrator:
                 ),
             )
         except GeometryGenerationError as exc:
-            raise PipelineExecutionError(
-                "geometry",
-                "all configured providers failed",
-                diagnostics=exc.provider_errors,
-            ) from exc
+            if not self.settings.FALLBACK_TO_MOCK:
+                raise PipelineExecutionError(
+                    "geometry",
+                    "all configured providers failed",
+                    diagnostics=exc.provider_errors,
+                ) from exc
+            LOGGER.exception(
+                "All remote geometry providers failed; using the internal "
+                "furniture fallback",
+                extra={
+                    "event": "geometry_provider_chain_fallback_used",
+                    "source_count": source_count,
+                    "provider_errors": list(exc.provider_errors),
+                },
+            )
+            generated_geometry = build_fallback_sofa_glb()
+            geometry_generation = GeometryGenerationResult(
+                glb_bytes=generated_geometry,
+                provider=FALLBACK_PROVIDER,
+                fallback_used=True,
+                source_count=source_count,
+                provider_errors=tuple(exc.provider_errors),
+            )
         except Exception as exc:
             raise PipelineExecutionError(
                 "geometry", type(exc).__name__

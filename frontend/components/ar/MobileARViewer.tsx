@@ -14,7 +14,7 @@ import {
 import type { ConfiguratorManifest } from "@/lib/types";
 import styles from "./MobileARViewer.module.css";
 
-const MANIFEST_TIMEOUT_MS = 8_000;
+const MANIFEST_TIMEOUT_MS = 20_000;
 const MAX_MODEL_LOAD_ATTEMPTS = 3;
 
 interface MobileARViewerProps {
@@ -30,12 +30,9 @@ interface ARStatusEvent extends Event {
 }
 
 function manifestEndpoint(modelId: string): string {
-  const configured = process.env.NEXT_PUBLIC_MANIFEST_API_URL?.trim();
-  if (configured) {
-    return configured.includes("{modelId}")
-      ? configured.replace("{modelId}", encodeURIComponent(modelId))
-      : `${configured.replace(/\/$/, "")}/${encodeURIComponent(modelId)}`;
-  }
+  // Always use the same-origin server proxy. Direct browser requests to a
+  // backend manifest endpoint may follow a provider redirect to S3, where
+  // mobile browsers surface an opaque CORS `Failed to fetch` error.
   return `/api/models/${encodeURIComponent(modelId)}/manifest`;
 }
 

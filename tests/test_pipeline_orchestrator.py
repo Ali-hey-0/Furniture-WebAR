@@ -15,11 +15,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.config import Settings, get_settings
-from app.main import app, get_pipeline_orchestrator
+from app.main import app, get_pipeline_orchestrator, get_storage_service
+from app.services.storage_service import StorageService
 from app.schemas.calibration import OperatorDimensions
 from app.schemas.manifest import ConfiguratorManifest, MaterialConfig
 from app.services.fallback_geometry import build_fallback_sofa_glb
 from app.services.geometry_service import (
+    GeometryGenerationError,
     GeometryGenerationResult,
     GeometryGenerator,
     build_minimal_triangle_glb,
@@ -125,6 +127,20 @@ class ExternalGeometryResultStub:
             provider="remote-test",
             fallback_used=False,
             source_count=len(source_images),
+        )
+
+
+class FailedProviderChainStub:
+    async def generate_mesh_from_images_result(
+        self, source_images: List[bytes]
+    ) -> GeometryGenerationResult:
+        assert source_images[0].startswith(b"\x89PNG")
+        raise GeometryGenerationError(
+            "all configured geometry providers failed",
+            (
+                "tripo3d: provider returned API error: code=2010; "
+                "unsupported parameter",
+            ),
         )
 
 
@@ -431,6 +447,9 @@ def test_manifest_endpoint_returns_persisted_product(
         R2_PUBLIC_BASE_URL=None,
     )
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_storage_service] = lambda: StorageService(
+        settings=settings
+    )
     try:
         with TestClient(app) as client:
             response = client.get(
@@ -445,6 +464,46 @@ def test_manifest_endpoint_returns_persisted_product(
     assert response.status_code == 200
     assert ConfiguratorManifest.model_validate(response.json()) == manifest
     assert invalid_response.status_code in (400, 404)
+
+
+def test_product_catalog_lists_reusable_qa_manifests(
+    tmp_path: Path,
+) -> None:
+    manifest = ConfiguratorManifest(
+        model_id="catalog-sofa-01",
+        geometry_url="https://assets.example/models/catalog.glb",
+        dimensions={"width_m": 2.2, "height_m": 0.9, "depth_m": 0.95},
+        zones={
+            "zone_body": MaterialConfig(
+                albedo_url="https://assets.example/maps/a.png",
+                normal_url="https://assets.example/maps/n.png",
+                orm_url="https://assets.example/maps/o.png",
+            )
+        },
+        payload_size_mb=1.0,
+        qa_passed=True,
+    )
+    manifest_dir = tmp_path / "manifests"
+    manifest_dir.mkdir()
+    path = manifest_dir / "{0}.json".format(manifest.model_id)
+    payload = manifest.model_dump_json().encode("utf-8")
+    path.write_bytes(payload)
+    settings = Settings(
+        _env_file=None,
+        LOCAL_STORAGE_DIR=str(tmp_path),
+        R2_PUBLIC_BASE_URL=None,
+    )
+    app.dependency_overrides[get_storage_service] = lambda: StorageService(
+        settings=settings
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/v1/products?limit=10")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["manifest"]["model_id"] == manifest.model_id
 
 
 def test_qa_failure_prevents_all_storage_uploads() -> None:
@@ -537,6 +596,33 @@ def test_remote_geometry_rejected_by_qa_uses_explicit_furniture_fallback() -> No
     )
     assert set(manifest.zones) == {"zone_body", "zone_legs"}
     assert blender.calls == 2
+    assert b"Furniture WebAR offline fallback" in storage.uploads[0]["data"]
+
+
+def test_failed_provider_chain_uses_furniture_fallback_when_enabled() -> None:
+    events = []  # type: List[str]
+    storage = StorageStub(events)
+    settings = Settings(_env_file=None, FALLBACK_TO_MOCK=True)
+    orchestrator = PipelineOrchestrator(
+        geometry_generator=FailedProviderChainStub(),
+        blender_pipeline=PassthroughBlenderStub(events),
+        texture_compressor=TextureCompressorStub(events),
+        qa_validator=QAGateValidator(settings=settings),
+        storage_service=storage,
+        material_extractor=MaterialExtractorStub(events),
+        settings=settings,
+    )
+
+    manifest = asyncio.run(orchestrator.process(_source_png()))
+
+    assert manifest.qa_passed is True
+    assert manifest.geometry_provenance is not None
+    assert manifest.geometry_provenance.provider == "mock"
+    assert manifest.geometry_provenance.fallback_used is True
+    assert manifest.geometry_provenance.provider_errors == [
+        "tripo3d: provider returned API error: code=2010; "
+        "unsupported parameter"
+    ]
     assert b"Furniture WebAR offline fallback" in storage.uploads[0]["data"]
 
 

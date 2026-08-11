@@ -573,8 +573,8 @@ application code, but it does not bypass provider policy by itself.
 ### Liara OAT verification
 
 ```text
-Backend pytest:                 171/171 passed
-Frontend Vitest:                 56/56 passed
+Backend pytest:                 187/187 passed
+Frontend Vitest:                 65/65 passed
 TypeScript strict compilation:   0 errors
 Python Ruff:                     passed
 Production Compose render:       passed
@@ -586,3 +586,32 @@ Docker Desktop was not running on the Windows development host, so the local
 Nginx container was not started. The server bootstrap executes
 `nginx -t` after the certificate exists and before application images are
 built or the public stack is started.
+## 2026-08-11 — Mobile AR delivery and reusable model library
+
+The production OAT path now keeps the mobile AR route same-origin for both the
+manifest and the binary assets. `GET /api/v1/pipeline/manifests/{model_id}`
+reads the immutable manifest through the authenticated `StorageService` rather
+than returning a redirect to the Liara public endpoint. The Next.js mobile
+viewer always uses `/api/models/{modelId}/manifest`; geometry and textures are
+served through the existing `/api/assets/*` proxy when asset proxying is
+enabled. This removes the cross-origin redirect that appeared as `Failed to
+fetch` after the desktop job had already completed.
+
+`GET /api/v1/products` and the same-origin `/api/models` proxy expose a bounded,
+newest-first catalog of QA-approved manifests. The dashboard now includes a
+“مدل‌های ذخیره‌شده” library, so a previously uploaded model can be selected
+from Liara S3 without spending another Tripo credit or rerunning Blender.
+
+The upload workflow includes four explicit slots (front, left, back, right).
+The client sends `view_order` and the API validates/reorders these views before
+calling Tripo's native `multiview_to_model` contract. Tripo receives four
+positional slots, and more than four unlabelled inputs are safely bounded to
+the first four instead of silently falling through to a fallback. Image
+autofix is enabled by default. P1 remains capped at 20,000 faces as required by
+the provider; a higher-fidelity production profile can switch to Tripo v3.1
+with `TRIPO3D_GEOMETRY_QUALITY=detailed` after payload and credit benchmarking.
+
+The source photo used in the OAT screenshot is a close single front view with
+clutter and protective wrapping. It cannot determine chair depth or hidden
+surfaces reliably; use the four slots with a fixed camera height, consistent
+lighting, a clean neutral background, and the product fully in frame.

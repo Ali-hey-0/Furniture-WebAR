@@ -19,12 +19,13 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
 from app.schemas.calibration import OperatorDimensions
+from app.schemas.catalog import ProductCatalogResponse, StoredProduct
 from app.schemas.ar_bake import (
     BakeConfiguredAssetRequest,
     BakedAssetResponse,
@@ -85,6 +86,7 @@ ALLOWED_VIDEO_CONTENT_TYPES = {
     "video/mp4",
     "video/webm",
 }
+TRIPO_VIEW_ORDER = ("front", "left", "back", "right")
 MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 JOB_ID_PATTERN = re.compile(r"^job_[a-f0-9]{32}$")
 UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
@@ -747,6 +749,12 @@ async def process_pipeline(
             '"height":94,"unit":"cm"}'
         ),
     ),
+    view_order: Optional[str] = Form(
+        None,
+        description=(
+            'Ordered multiview labels JSON: ["front","left","back","right"]'
+        ),
+    ),
     target_roi_corners: Optional[str] = Form(None),
     orchestrator: PipelineOrchestrator = Depends(get_pipeline_orchestrator),
     media_processor: MediaInputProcessor = Depends(get_media_processor),
@@ -851,6 +859,25 @@ async def process_pipeline(
                 raise ValueError(
                     "dimensions must be valid centimetre dimension JSON"
                 ) from exc
+        parsed_view_order = None  # type: Optional[List[str]]
+        if view_order is not None:
+            try:
+                decoded_view_order = json.loads(view_order)
+            except json.JSONDecodeError as exc:
+                raise ValueError("view_order must be valid JSON") from exc
+            if not isinstance(decoded_view_order, list) or any(
+                not isinstance(item, str) for item in decoded_view_order
+            ):
+                raise ValueError("view_order must be a JSON array of labels")
+            parsed_view_order = [item.strip().lower() for item in decoded_view_order]
+            if (
+                len(parsed_view_order) != len(uploaded_images)
+                or len(parsed_view_order) != len(TRIPO_VIEW_ORDER)
+                or set(parsed_view_order) != set(TRIPO_VIEW_ORDER)
+            ):
+                raise ValueError(
+                    "four multiview images are required in front/left/back/right order"
+                )
         if (
             settings.REQUIRE_OPERATOR_DIMENSIONS
             and parsed_operator_dimensions is None
@@ -867,6 +894,14 @@ async def process_pipeline(
             report: ProgressReporter,
         ) -> ConfiguratorManifest:
             source_images = list(uploaded_images)
+            if parsed_view_order is not None:
+                source_by_direction = dict(
+                    zip(parsed_view_order, source_images)
+                )
+                source_images = [
+                    source_by_direction[direction]
+                    for direction in TRIPO_VIEW_ORDER
+                ]
             if uploaded_video is not None:
                 report("media", 12, "extracting diverse video keyframes")
                 video_frames = (
@@ -1092,14 +1127,13 @@ async def bake_configured_asset(
     "/api/v1/pipeline/manifests/{model_id}",
     response_model=ConfiguratorManifest,
     responses={
-        307: {"description": "Manifest is stored on the configured public CDN"},
         400: {"description": "Invalid model identifier"},
         404: {"description": "Manifest not found"},
     },
 )
 async def get_pipeline_manifest(
     model_id: str,
-    settings: Settings = Depends(get_settings),
+    storage_service: StorageService = Depends(get_storage_service),
 ):
     """Resolve an immutable product manifest by its short public model id."""
 
@@ -1109,30 +1143,17 @@ async def get_pipeline_manifest(
             detail="model_id contains unsupported characters",
         )
 
-    storage_directory = StorageService.resolve_local_storage_dir(
-        Path(settings.LOCAL_STORAGE_DIR)
-    )
-    manifest_path = storage_directory / "manifests" / (
-        "{0}.json".format(model_id)
-    )
     try:
-        manifest_bytes = await asyncio.get_running_loop().run_in_executor(
-            None, manifest_path.read_bytes
+        stored_manifest = await storage_service.download_bytes(
+            "manifests/{0}.json".format(model_id)
         )
-    except FileNotFoundError:
-        if settings.R2_PUBLIC_BASE_URL:
-            return RedirectResponse(
-                url="{0}/manifests/{1}.json".format(
-                    settings.R2_PUBLIC_BASE_URL.rstrip("/"),
-                    model_id,
-                ),
-                status_code=307,
-            )
+        manifest_bytes = stored_manifest.data
+    except StorageAssetNotFound:
         raise HTTPException(
             status_code=404,
             detail="manifest not found",
         )
-    except OSError as exc:
+    except StorageAssetReadError as exc:
         LOGGER.exception(
             "Stored manifest could not be read",
             extra={
@@ -1168,6 +1189,62 @@ async def get_pipeline_manifest(
     return manifest
 
 
+@app.get(
+    "/api/v1/products",
+    response_model=ProductCatalogResponse,
+    responses={503: {"description": "Product storage is unavailable"}},
+)
+async def list_products(
+    limit: int = Query(24, ge=1, le=100),
+    storage_service: StorageService = Depends(get_storage_service),
+) -> ProductCatalogResponse:
+    """List reusable, QA-approved manifests stored by the pipeline."""
+
+    try:
+        objects = await storage_service.list_objects("manifests", limit=limit)
+    except (StorageAssetReadError, ValueError) as exc:
+        LOGGER.exception(
+            "Product catalog listing failed",
+            extra={
+                "event": "product_catalog_list_failed",
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=503, detail="product catalog is unavailable"
+        ) from exc
+
+    items = []  # type: List[StoredProduct]
+    for object_info in objects:
+        if not object_info.key.startswith("manifests/"):
+            continue
+        try:
+            asset = await storage_service.download_bytes(object_info.key)
+            manifest = ConfiguratorManifest.model_validate_json(asset.data)
+        except (StorageAssetNotFound, StorageAssetReadError, ValueError) as exc:
+            LOGGER.warning(
+                "Skipping invalid stored product manifest",
+                extra={
+                    "event": "product_catalog_manifest_skipped",
+                    "manifest_key": object_info.key,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            continue
+        if not manifest.qa_passed:
+            continue
+        items.append(
+            StoredProduct(
+                manifest=manifest,
+                created_at=object_info.last_modified,
+                manifest_size_bytes=max(
+                    object_info.size, len(asset.data)
+                ),
+            )
+        )
+    return ProductCatalogResponse(items=items)
+
+
 __all__ = [
     "app",
     "get_ar_export_service",
@@ -1175,6 +1252,8 @@ __all__ = [
     "get_geometry_generator",
     "get_media_processor",
     "get_material_bake_service",
+    "get_storage_service",
+    "list_products",
     "get_pipeline_job_manager",
     "get_pipeline_orchestrator",
     "get_texture_compressor",

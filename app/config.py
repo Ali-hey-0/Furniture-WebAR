@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     TRIPO3D_TEXTURE_ENABLED: bool = True
     TRIPO3D_PBR_ENABLED: bool = True
     TRIPO3D_TEXTURE_QUALITY: str = "standard"
+    TRIPO3D_GEOMETRY_QUALITY: str = "standard"
+    TRIPO3D_ENABLE_IMAGE_AUTOFIX: bool = True
     TRIPO3D_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
     TRIPO3D_MAX_POLL_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
     TRIPO3D_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)

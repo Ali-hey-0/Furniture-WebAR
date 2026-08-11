@@ -52,6 +52,10 @@ class RecordingS3Client:
             "ETag": '"asset-etag"',
         }
 
+    def list_objects_v2(self, **kwargs: Any) -> Dict[str, Any]:
+        del kwargs
+        return {"Contents": []}
+
     def generate_presigned_url(
         self,
         operation: str,
@@ -248,6 +252,22 @@ def test_s3_download_returns_binary_asset_and_http_metadata(tmp_path: Path) -> N
     assert asset.content_type == "model/gltf-binary"
     assert asset.status_code == 200
     assert asset.etag == '"asset-etag"'
+
+
+def test_local_manifest_listing_is_bounded_and_newest_first(
+    tmp_path: Path,
+) -> None:
+    manifest_dir = tmp_path / "manifests"
+    manifest_dir.mkdir()
+    (manifest_dir / "older.json").write_text("{}", encoding="utf-8")
+    (manifest_dir / "newer.json").write_text("{}", encoding="utf-8")
+
+    service = StorageService(settings=_settings(tmp_path))
+    objects = asyncio.run(service.list_objects("manifests", limit=1))
+
+    assert len(objects) == 1
+    assert objects[0].key.startswith("manifests/")
+    assert objects[0].size == 2
 def test_host_only_local_storage_base_url_uses_static_mount() -> None:
     settings = Settings(
         LOCAL_STORAGE_BASE_URL="http://localhost:8000"

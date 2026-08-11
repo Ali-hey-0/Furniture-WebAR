@@ -50,6 +50,36 @@ class FakeXHR {
 }
 
 describe("PipelineApiClient", () => {
+  it("loads reusable manifests from the same-origin product catalog", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              manifest: manifest(),
+              created_at: "2026-08-11T10:00:00+00:00",
+              manifest_size_bytes: 512
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    const client = new PipelineApiClient({
+      catalogEndpoint: "/api/models",
+      fetcher
+    });
+
+    const items = await client.listStoredModels(4);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.manifest.model_id).toBe("pipeline-model-01");
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/models?limit=4",
+      expect.objectContaining({ cache: "no-store" })
+    );
+  });
+
   it("derives production pipeline routes from NEXT_PUBLIC_API_URL", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.mezon-mahsa.ir/");

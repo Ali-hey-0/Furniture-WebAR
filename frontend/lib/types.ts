@@ -51,6 +51,18 @@ export interface ConfiguratorManifest {
   scale_qa?: ScaleQAMetadata;
 }
 
+export interface StoredProduct {
+  manifest: ConfiguratorManifest;
+  created_at: string;
+  manifest_size_bytes: number;
+}
+
+export interface ProductCatalogResponse {
+  items: StoredProduct[];
+}
+
+export type ProductViewDirection = "front" | "left" | "back" | "right";
+
 export type PipelineSource = "backend" | "fallback";
 
 export type UploadPhase =

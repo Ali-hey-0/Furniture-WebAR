@@ -1,6 +1,7 @@
 """Pydantic API schemas."""
 
 from app.schemas.calibration import OperatorDimensions
+from app.schemas.catalog import ProductCatalogResponse, StoredProduct
 from app.schemas.geometry import (
     ErrorResponse,
     GeometryErrorCode,
@@ -23,5 +24,7 @@ __all__ = [
     "DimensionVarianceRatios",
     "MaterialConfig",
     "OperatorDimensions",
+    "ProductCatalogResponse",
     "ScaleQAMetadata",
+    "StoredProduct",
 ]

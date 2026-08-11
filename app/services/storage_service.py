@@ -8,8 +8,9 @@ import tempfile
 import threading
 import mimetypes
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from app.config import Settings
@@ -81,6 +82,15 @@ class StorageAsset:
     last_modified: Optional[str] = None
     content_range: Optional[str] = None
     total_length: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class StorageObject:
+    """Safe metadata for one object returned by a bounded storage listing."""
+
+    key: str
+    last_modified: str
+    size: int
 
 
 class StorageService:
@@ -254,10 +264,141 @@ class StorageService:
                     ),
                     read_timeout=self.settings.STORAGE_UPLOAD_TIMEOUT_SECONDS,
                 )
-            self._s3_client = client_factory(
-                **client_kwargs
-            )
+            self._s3_client = client_factory(**client_kwargs)
             return self._s3_client
+
+    @staticmethod
+    def _validate_prefix(prefix: str) -> str:
+        if not isinstance(prefix, str):
+            raise TypeError("prefix must be a string")
+        normalized = prefix.strip().replace("\\", "/").strip("/")
+        if not normalized:
+            raise ValueError("prefix must not be empty")
+        # Reuse the destination-key policy so listing can never escape the
+        # application-owned namespace.
+        StorageService._validate_destination_key(normalized)
+        return "{0}/".format(normalized)
+
+    def _list_s3_sync(self, prefix: str, limit: int) -> List[StorageObject]:
+        client = self._create_s3_client()
+        response = client.list_objects_v2(
+            Bucket=self.settings.R2_BUCKET_NAME,
+            Prefix=prefix,
+            MaxKeys=limit,
+        )
+        objects = []  # type: List[StorageObject]
+        for item in response.get("Contents", []):
+            key = item.get("Key")
+            if not isinstance(key, str) or not key.startswith(prefix):
+                continue
+            # Reject unexpected provider keys before returning them to an API.
+            try:
+                normalized_key = self._validate_destination_key(key)
+            except (TypeError, ValueError):
+                continue
+            modified = item.get("LastModified")
+            if isinstance(modified, datetime):
+                if modified.tzinfo is None:
+                    modified = modified.replace(tzinfo=timezone.utc)
+                modified_text = modified.isoformat()
+            else:
+                modified_text = datetime.now(timezone.utc).isoformat()
+            try:
+                object_size = max(0, int(item.get("Size", 0)))
+            except (TypeError, ValueError):
+                object_size = 0
+            objects.append(
+                StorageObject(
+                    key=normalized_key,
+                    last_modified=modified_text,
+                    size=object_size,
+                )
+            )
+        return sorted(
+            objects, key=lambda item: item.last_modified, reverse=True
+        )[:limit]
+
+    def _list_local_sync(self, prefix: str, limit: int) -> List[StorageObject]:
+        base_directory = self.local_storage_dir.resolve()
+        prefix_path = base_directory.joinpath(
+            *PurePosixPath(prefix.rstrip("/")).parts
+        )
+        try:
+            resolved_prefix = prefix_path.resolve(strict=True)
+            resolved_prefix.relative_to(base_directory)
+        except (FileNotFoundError, ValueError):
+            return []
+        if not resolved_prefix.is_dir() or resolved_prefix.is_symlink():
+            return []
+
+        objects = []  # type: List[StorageObject]
+        try:
+            paths = list(resolved_prefix.glob("*.json"))
+        except OSError as exc:
+            raise StorageAssetReadError(
+                "local object listing failed: {0}".format(type(exc).__name__)
+            ) from exc
+        for path in paths:
+            try:
+                resolved = path.resolve(strict=True)
+                resolved.relative_to(base_directory)
+                if resolved.is_symlink() or not resolved.is_file():
+                    continue
+                stat = resolved.stat()
+                relative_key = resolved.relative_to(base_directory).as_posix()
+                normalized_key = self._validate_destination_key(relative_key)
+            except (FileNotFoundError, OSError, ValueError):
+                continue
+            objects.append(
+                StorageObject(
+                    key=normalized_key,
+                    last_modified=datetime.fromtimestamp(
+                        stat.st_mtime, tz=timezone.utc
+                    ).isoformat(),
+                    size=max(0, int(stat.st_size)),
+                )
+            )
+        return sorted(
+            objects, key=lambda item: item.last_modified, reverse=True
+        )[:limit]
+
+    async def list_objects(
+        self, prefix: str, limit: int = 24
+    ) -> List[StorageObject]:
+        """Return a bounded newest-first object list from S3 or local disk."""
+
+        normalized_prefix = self._validate_prefix(prefix)
+        if not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise ValueError("limit must be between 1 and 100")
+        loop = asyncio.get_running_loop()
+        if self.r2_configured:
+            try:
+                return await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, self._list_s3_sync, normalized_prefix, limit
+                    ),
+                    timeout=self.settings.STORAGE_UPLOAD_TIMEOUT_SECONDS,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.warning(
+                    "S3 object listing failed; trying local fallback",
+                    extra={
+                        "event": "object_storage_list_fallback",
+                        "prefix": normalized_prefix,
+                        "error_type": type(exc).__name__,
+                        "error_message": str(exc),
+                    },
+                )
+                if not self.settings.STORAGE_FALLBACK_TO_LOCAL:
+                    raise StorageAssetReadError(str(exc)) from exc
+        return await asyncio.wait_for(
+            loop.run_in_executor(
+                None, self._list_local_sync, normalized_prefix, limit
+            ),
+            timeout=self.settings.STORAGE_UPLOAD_TIMEOUT_SECONDS,
+        )
 
     def _remote_url(self, client: Any, destination_key: str) -> str:
         encoded_key = quote(destination_key, safe="/")
@@ -658,6 +799,7 @@ __all__ = [
     "StorageAsset",
     "StorageAssetNotFound",
     "StorageAssetReadError",
+    "StorageObject",
     "StorageService",
     "StorageUploadError",
 ]
