@@ -193,6 +193,14 @@ export default function ConfiguratorDashboard() {
       for (const file of files) {
         validateDroppedFile(file);
       }
+      const imageFiles = files.filter(
+        (file) => !file.name.toLowerCase().match(/\.(mp4|webm)$/)
+      );
+      if (imageFiles.length > 1 && !viewOrder) {
+        throw new Error(
+          "برای ساخت دقیق چندنما، چهار تصویر را در کادرهای جلو، چپ، پشت و راست قرار دهید."
+        );
+      }
       setError(null);
       setNotice(null);
       const dimensions = resolveOperatorDimensions();
@@ -592,7 +600,7 @@ export default function ConfiguratorDashboard() {
                 <p className="eyebrow">کالیبراسیون مقیاس ۱:۱</p>
                 <h2 id="operator-dimensions-title">ابعاد واقعی محصول</h2>
                 <small>
-                  برای مقیاس دقیق AR، هر سه مقدار را بر حسب سانتی‌متر وارد کنید.
+                  اختیاری: Tripo اندازه را خودکار برآورد می‌کند؛ برای مقیاس ممیزی‌شده ۱:۱ هر سه مقدار را وارد کنید.
                 </small>
               </div>
               <div className="operator-dimensions-grid">
@@ -677,7 +685,7 @@ export default function ConfiguratorDashboard() {
                     ? "برای بارگذاری، فایل را رها کنید"
                     : "تصویرها یا ویدئوی محصول را بارگذاری کنید"}
                 </strong>
-                <small>تا ۸ تصویر JPG / PNG / WebP یا یک ویدئوی MP4 / WebM</small>
+                <small>برای عکس‌ها از چهار کادر استاندارد بالا استفاده کنید؛ این بخش برای ویدئوی MP4 / WebM است</small>
               </div>
               <i>{isDragging ? "رها کنید" : "ساخت مدل"}</i>
             </button>

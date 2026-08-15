@@ -19,6 +19,7 @@ const ROOT_FIELDS = new Set([
   "usdz_url",
   "dimensions",
   "geometry_provenance",
+  "material_mode",
   "zones",
   "payload_size_mb",
   "qa_passed",
@@ -422,6 +423,7 @@ export function parseManifest(rawJson: unknown): ConfiguratorManifest {
   const payloadSize = record.payload_size_mb;
   const qaPassed = record.qa_passed;
   const qaStatus = record.qa_status;
+  const materialMode = record.material_mode ?? "external_maps";
 
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(modelId)) {
     throw new ManifestValidationError(
@@ -453,6 +455,12 @@ export function parseManifest(rawJson: unknown): ConfiguratorManifest {
       'must be "passed" or "scale_warning"'
     );
   }
+  if (materialMode !== "embedded_pbr" && materialMode !== "external_maps") {
+    throw new ManifestValidationError(
+      "manifest.material_mode",
+      'must be "embedded_pbr" or "external_maps"'
+    );
+  }
 
   const usdzUrl =
     record.usdz_url === undefined || record.usdz_url === null
@@ -470,6 +478,7 @@ export function parseManifest(rawJson: unknown): ConfiguratorManifest {
       "manifest.geometry_url"
     ),
     dimensions: parseDimensions(record.dimensions),
+    material_mode: materialMode,
     zones: Object.freeze(parseZones(record.zones)),
     payload_size_mb: payloadSize,
     qa_passed: qaPassed

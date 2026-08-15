@@ -165,8 +165,11 @@ def test_tripo_api_key_integration_flow_uses_upload_task_poll_and_download() -> 
             assert payload["face_limit"] == 20000
             assert payload["texture"] is True
             assert payload["pbr"] is True
-            assert "texture_quality" not in payload
+            assert payload["texture_quality"] == "extreme"
             assert payload["enable_image_autofix"] is True
+            assert payload["texture_alignment"] == "original_image"
+            assert payload["orientation"] == "align_image"
+            assert payload["auto_size"] is True
             assert "export_uv" not in payload
             return httpx.Response(
                 200,
@@ -258,13 +261,13 @@ def test_tripo_multiview_uses_native_four_slot_contract() -> None:
                 http_client=client,
             )
             return await generator.generate_mesh_from_images(
-                [_png_bytes(), _png_bytes(), _png_bytes()]
+                [_png_bytes(), _png_bytes(), _png_bytes(), _png_bytes()]
             )
 
     result = asyncio.run(scenario())
 
     assert result == generated_glb
-    assert upload_count == 3
+    assert upload_count == 4
     assert observed_task["type"] == "multiview_to_model"
     assert len(observed_task["files"]) == 4
     assert [
@@ -273,10 +276,13 @@ def test_tripo_multiview_uses_native_four_slot_contract() -> None:
         "image-token-1",
         "image-token-2",
         "image-token-3",
-        None,
+        "image-token-4",
     ]
     assert observed_task["model_version"] == "P1-20260311"
-    assert "texture_quality" not in observed_task
+    assert observed_task["texture_quality"] == "extreme"
+    assert observed_task["texture_alignment"] == "original_image"
+    assert observed_task["orientation"] == "align_image"
+    assert observed_task["auto_size"] is True
 
 
 def test_tripo_v3_request_keeps_supported_texture_quality() -> None:
@@ -381,6 +387,8 @@ def test_tripo_geometry_only_disables_texture_and_pbr() -> None:
     assert observed_task["texture"] is False
     assert observed_task["pbr"] is False
     assert "texture_quality" not in observed_task
+    assert "texture_alignment" not in observed_task
+    assert "orientation" not in observed_task
 
 
 def test_glb_static_assets_use_model_mime_type() -> None:

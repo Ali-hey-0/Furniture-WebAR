@@ -68,7 +68,10 @@ describe("AR platform contracts", () => {
     );
     expect(intent).toContain("mode=ar_preferred");
     expect(intent).toContain("resizable=false");
-    expect(intent).toContain("package=com.google.ar.core");
+    expect(intent).toContain(
+      "package=com.google.android.googlequicksearchbox"
+    );
+    expect(intent).not.toContain("package=com.google.ar.core");
     expect(intent).toContain("S.browser_fallback_url=");
   });
 

@@ -85,6 +85,41 @@ describe("MobileARViewer", () => {
         name: "قرار دادن در فضای من"
       })
     ).toBeEnabled();
+    expect(
+      screen.getByRole("link", { name: "نمایش با نشانگر" })
+    ).toHaveAttribute("href", expect.stringContaining("/marker?manifest="));
+  });
+
+  it("offers marker AR when native AR is unavailable", async () => {
+    const { container } = render(
+      <MobileARViewer
+        modelId={manifest.model_id}
+        encodedManifest={encodeManifestPayload(manifest)}
+      />
+    );
+
+    const viewer = await waitFor(() => {
+      const element = container.querySelector("model-viewer");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    Object.defineProperty(viewer, "canActivateAR", {
+      configurable: true,
+      value: false
+    });
+    fireEvent.load(viewer);
+
+    expect(
+      await screen.findByText(/این گوشی از ARCore\/WebXR پشتیبانی نمی‌کند/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "AR مستقیم روی این گوشی فعال نیست"
+      })
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("link", { name: "نمایش با نشانگر" })
+    ).toBeInTheDocument();
   });
 
   it("rejects a shared manifest for a different route model", async () => {

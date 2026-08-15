@@ -1,16 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
 import {
-  OFFLINE_FALLBACK_MANIFEST,
-  OFFLINE_FALLBACK_MODEL_ID
-} from "@/lib/fallbackManifest";
-import { parseManifest } from "@/lib/manifestParser";
-import {
-  decodeManifestPayload,
-  resolveManifestForMobile
-} from "@/lib/shareManifest";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { loadMobileManifest } from "@/lib/mobileManifest";
 import type { ConfiguratorManifest } from "@/lib/types";
 import styles from "./MobileARViewer.module.css";
 
@@ -29,38 +27,8 @@ interface ARStatusEvent extends Event {
   };
 }
 
-function manifestEndpoint(modelId: string): string {
-  // Always use the same-origin server proxy. Direct browser requests to a
-  // backend manifest endpoint may follow a provider redirect to S3, where
-  // mobile browsers surface an opaque CORS `Failed to fetch` error.
-  return `/api/models/${encodeURIComponent(modelId)}/manifest`;
-}
-
-async function fetchManifest(
-  modelId: string,
-  signal: AbortSignal
-): Promise<ConfiguratorManifest> {
-  if (modelId === OFFLINE_FALLBACK_MODEL_ID) {
-    return OFFLINE_FALLBACK_MANIFEST;
-  }
-
-  const response = await fetch(manifestEndpoint(modelId), {
-    headers: { Accept: "application/json" },
-    cache: "no-store",
-    signal
-  });
-  if (!response.ok) {
-    throw new Error(
-      response.status === 404
-        ? "مدل سه‌بعدی این محصول پیدا نشد یا هنوز منتشر نشده است."
-        : `دریافت اطلاعات مدل با خطای HTTP ${response.status} روبه‌رو شد.`
-    );
-  }
-  const manifest = parseManifest((await response.json()) as unknown);
-  if (manifest.model_id !== modelId) {
-    throw new Error("شناسهٔ مانیفست با مسیر مدل یکسان نیست.");
-  }
-  return manifest;
+interface ModelViewerRuntimeElement extends HTMLElement {
+  canActivateAR?: boolean;
 }
 
 async function installModelViewer(): Promise<void> {
@@ -94,6 +62,7 @@ export function MobileARViewer({
   initialManifest
 }: MobileARViewerProps) {
   const viewerRef = useRef<HTMLElement | null>(null);
+  const modelRetryTimerRef = useRef<number | null>(null);
   const [manifest, setManifest] = useState<ConfiguratorManifest | null>(
     initialManifest ?? null
   );
@@ -103,7 +72,78 @@ export function MobileARViewer({
   const [secureContext, setSecureContext] = useState(true);
   const [retryAttempt, setRetryAttempt] = useState(0);
   const [modelLoadAttempt, setModelLoadAttempt] = useState(0);
+  const [nativeARAvailable, setNativeARAvailable] = useState<boolean | null>(
+    null
+  );
   const [arStatus, setArStatus] = useState("آماده‌سازی نمای سه‌بعدی");
+  const markerViewerUrl = useMemo(() => {
+    const path = `/ar/${encodeURIComponent(modelId)}/marker`;
+    if (!encodedManifest) {
+      return path;
+    }
+    return `${path}?${new URLSearchParams({
+      manifest: encodedManifest
+    }).toString()}`;
+  }, [encodedManifest, modelId]);
+
+  const handleModelLoad = useCallback(
+    (event: Event) => {
+      if (modelRetryTimerRef.current !== null) {
+        window.clearTimeout(modelRetryTimerRef.current);
+        modelRetryTimerRef.current = null;
+      }
+      setModelReady(true);
+      const capability = (event.currentTarget as ModelViewerRuntimeElement)
+        .canActivateAR;
+      setNativeARAvailable(
+        typeof capability === "boolean" ? capability : null
+      );
+      setArStatus("مدل آماده است؛ جای مناسب را انتخاب کنید.");
+    },
+    []
+  );
+
+  const handleModelError = useCallback(() => {
+    setModelReady(false);
+    if (modelLoadAttempt < MAX_MODEL_LOAD_ATTEMPTS) {
+      modelRetryTimerRef.current = window.setTimeout(() => {
+        setModelLoadAttempt((attempt) => attempt + 1);
+      }, 750 * 2 ** modelLoadAttempt);
+      return;
+    }
+    setError("فایل سه‌بعدی روی این دستگاه بارگذاری نشد.");
+  }, [modelLoadAttempt]);
+
+  const handleARStatus = useCallback((event: Event) => {
+    const status = (event as ARStatusEvent).detail?.status;
+    if (status === "session-started") {
+      setArStatus("سطح زمین را به‌آرامی اسکن کنید.");
+    } else if (status === "object-placed") {
+      setArStatus("مبلمان با مقیاس واقعی در فضا قرار گرفت.");
+    } else if (status === "failed") {
+      setArStatus("اجرای AR ممکن نشد؛ پیش‌نمایش سه‌بعدی فعال است.");
+    }
+  }, []);
+
+  const setViewerNode = useCallback(
+    (node: HTMLElement | null) => {
+      const previous = viewerRef.current;
+      if (previous) {
+        previous.removeEventListener("load", handleModelLoad);
+        previous.removeEventListener("error", handleModelError);
+        previous.removeEventListener("ar-status", handleARStatus);
+      }
+      viewerRef.current = node;
+      if (node) {
+        // A callback ref installs listeners during commit, before a cached GLB
+        // can dispatch its load event.
+        node.addEventListener("load", handleModelLoad);
+        node.addEventListener("error", handleModelError);
+        node.addEventListener("ar-status", handleARStatus);
+      }
+    },
+    [handleARStatus, handleModelError, handleModelLoad]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -118,65 +158,41 @@ export function MobileARViewer({
     setRuntimeReady(false);
     setModelReady(false);
     setModelLoadAttempt(0);
+    if (modelRetryTimerRef.current !== null) {
+      window.clearTimeout(modelRetryTimerRef.current);
+      modelRetryTimerRef.current = null;
+    }
+    setNativeARAvailable(null);
     setSecureContext(
       window.isSecureContext ||
         window.location.hostname === "localhost" ||
         window.location.hostname === "127.0.0.1"
     );
 
-    try {
-      if (encodedManifest) {
-        const shared = decodeManifestPayload(encodedManifest);
-        if (shared.model_id !== modelId) {
-          throw new Error("شناسهٔ پیوند با مانیفست مدل یکسان نیست.");
+    void loadMobileManifest({
+      modelId,
+      encodedManifest,
+      initialManifest,
+      baseUrl: window.location.href,
+      assetBaseUrl: process.env.NEXT_PUBLIC_ASSET_URL,
+      signal: controller.signal
+    })
+      .then((resolved) => {
+        if (active) {
+          setManifest(resolved);
         }
-        setManifest(
-          resolveManifestForMobile(
-            shared,
-            window.location.href,
-            process.env.NEXT_PUBLIC_ASSET_URL
-          )
-        );
-      } else if (initialManifest) {
-        if (initialManifest.model_id !== modelId) {
-          throw new Error("شناسهٔ مدل اولیه با مسیر درخواست یکسان نیست.");
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setError(
+            requestTimedOut
+              ? "دریافت مدل بیش از حد طول کشید. اتصال شبکه و سرور را بررسی و دوباره تلاش کنید."
+              : loadError instanceof Error
+              ? loadError.message
+              : "مانیفست مدل خوانده نشد."
+          );
         }
-        setManifest(
-          resolveManifestForMobile(
-            initialManifest,
-            window.location.href,
-            process.env.NEXT_PUBLIC_ASSET_URL
-          )
-        );
-      } else {
-        void fetchManifest(modelId, controller.signal)
-          .then((resolved) =>
-            resolveManifestForMobile(
-              resolved,
-              window.location.href,
-              process.env.NEXT_PUBLIC_ASSET_URL
-            )
-          )
-          .then(setManifest)
-          .catch((loadError: unknown) => {
-            if (active) {
-              setError(
-                requestTimedOut
-                  ? "دریافت مدل بیش از حد طول کشید. اتصال شبکه و سرور را بررسی و دوباره تلاش کنید."
-                  : loadError instanceof Error
-                  ? loadError.message
-                  : "مانیفست مدل خوانده نشد."
-              );
-            }
-          });
-      }
-    } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : "پیوند واقعیت افزوده معتبر نیست."
-      );
-    }
+      });
 
     void installModelViewer()
       .then(() => {
@@ -201,49 +217,14 @@ export function MobileARViewer({
     };
   }, [encodedManifest, initialManifest, modelId, retryAttempt]);
 
-  useEffect(() => {
-    const viewer = viewerRef.current;
-    if (!viewer) {
-      return;
-    }
-    let retryTimer: number | undefined;
-    const handleLoad = () => {
-      setModelReady(true);
-      setArStatus("مدل آماده است؛ جای مناسب را انتخاب کنید.");
-    };
-    const handleError = () => {
-      setModelReady(false);
-      if (modelLoadAttempt < MAX_MODEL_LOAD_ATTEMPTS) {
-        retryTimer = window.setTimeout(() => {
-          setModelLoadAttempt((attempt) => attempt + 1);
-        }, 750 * 2 ** modelLoadAttempt);
-        return;
+  useEffect(
+    () => () => {
+      if (modelRetryTimerRef.current !== null) {
+        window.clearTimeout(modelRetryTimerRef.current);
       }
-      setError("فایل سه‌بعدی روی این دستگاه بارگذاری نشد.");
-    };
-    const handleARStatus = (event: Event) => {
-      const status = (event as ARStatusEvent).detail?.status;
-      if (status === "session-started") {
-        setArStatus("سطح زمین را به‌آرامی اسکن کنید.");
-      } else if (status === "object-placed") {
-        setArStatus("مبلمان با مقیاس واقعی در فضا قرار گرفت.");
-      } else if (status === "failed") {
-        setArStatus("اجرای AR ممکن نشد؛ پیش‌نمایش سه‌بعدی فعال است.");
-      }
-    };
-
-    viewer.addEventListener("load", handleLoad);
-    viewer.addEventListener("error", handleError);
-    viewer.addEventListener("ar-status", handleARStatus);
-    return () => {
-      if (retryTimer !== undefined) {
-        window.clearTimeout(retryTimer);
-      }
-      viewer.removeEventListener("load", handleLoad);
-      viewer.removeEventListener("error", handleError);
-      viewer.removeEventListener("ar-status", handleARStatus);
-    };
-  }, [manifest, modelLoadAttempt, runtimeReady]);
+    },
+    []
+  );
 
   if (error) {
     return (
@@ -287,7 +268,7 @@ export function MobileARViewer({
   return (
     <main className={styles.shell}>
       <model-viewer
-        ref={viewerRef}
+        ref={setViewerNode}
         className={styles.viewer}
         src={modelUrlForAttempt(manifest.geometry_url, modelLoadAttempt)}
         crossorigin="anonymous"
@@ -318,9 +299,15 @@ export function MobileARViewer({
           className={styles.arButton}
           slot="ar-button"
           type="button"
-          disabled={!runtimeReady || !modelReady}
+          disabled={
+            !runtimeReady || !modelReady || nativeARAvailable === false
+          }
         >
-          {modelReady ? "قرار دادن در فضای من" : "در حال آماده‌سازی مدل…"}
+          {!modelReady
+            ? "در حال آماده‌سازی مدل…"
+            : nativeARAvailable === false
+            ? "AR مستقیم روی این گوشی فعال نیست"
+            : "قرار دادن در فضای من"}
         </button>
       </model-viewer>
 
@@ -339,6 +326,10 @@ export function MobileARViewer({
       </header>
 
       <section className={styles.bottomPanel} aria-live="polite">
+        <nav className={styles.modeActions} aria-label="روش نمایش محصول">
+          <span className={styles.activeMode}>نمای سه‌بعدی ۳۶۰°</span>
+          <Link href={markerViewerUrl}>نمایش با نشانگر</Link>
+        </nav>
         <div className={styles.dimensionCard} aria-label="ابعاد واقعی مدل">
           <div className={styles.dimension}>
             <span>عرض</span>
@@ -364,6 +355,13 @@ export function MobileARViewer({
             پیش‌نمایش ۳۶۰ درجه فعال است؛ ورود به دوربین AR روی موبایل به
             دامنهٔ عمومی HTTPS نیاز دارد. نشانی HTTP شبکهٔ محلی فقط برای تست
             نمایش سه‌بعدی است.
+          </p>
+        ) : null}
+        {nativeARAvailable === false ? (
+          <p className={styles.compatibilityNotice} role="status">
+            این گوشی از ARCore/WebXR پشتیبانی نمی‌کند. نمایش ۳۶۰ درجه فعال
+            است؛ برای استفاده از دوربین، گزینهٔ «نمایش با نشانگر» را انتخاب
+            کنید.
           </p>
         ) : null}
         <p className={styles.hint}>{arStatus}</p>

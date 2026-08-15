@@ -1228,16 +1228,24 @@ class GeometryGenerator:
             "enable_image_autofix": bool(
                 self.settings.TRIPO3D_ENABLE_IMAGE_AUTOFIX
             ),
+            "auto_size": bool(self.settings.TRIPO3D_AUTO_SIZE),
         }  # type: Dict[str, Any]
         model_version = self.settings.TRIPO3D_MODEL_VERSION.lower()
-        # Tripo's P1 contract deliberately has a smaller parameter surface.
-        # In particular, ``texture_quality`` is not accepted for P1 (standard
-        # texture is included in the P1 image/multiview task).  Sending the
-        # v3-only option makes an otherwise valid request fail with a generic
-        # provider validation error, which used to surface to the UI as
-        # ``asset pipeline failed during geometry``.  Only send the option for
-        # model versions whose contract documents it.
-        if texture_enabled and model_version.startswith(("v3.0-", "v3.1-")):
+        if texture_enabled:
+            # Both parameters are supported by P1 and v2+ image generation.
+            # Geometry alignment reduces projection smearing between the four
+            # furniture views, while align_image gives Blender a consistently
+            # oriented source mesh for zoning and metric calibration.
+            task_request["texture_alignment"] = (
+                self.settings.TRIPO3D_TEXTURE_ALIGNMENT
+            )
+            task_request["orientation"] = self.settings.TRIPO3D_ORIENTATION
+        # The current P1 contract supports standard, detailed and extreme
+        # texture tiers. This used to be v3-only, so keep the version guard
+        # explicit to avoid sending it to historical provider models.
+        if texture_enabled and model_version.startswith(
+            ("p1-", "v3.0-", "v3.1-")
+        ):
             task_request["texture_quality"] = (
                 self.settings.TRIPO3D_TEXTURE_QUALITY
             )

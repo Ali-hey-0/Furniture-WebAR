@@ -29,9 +29,23 @@ class Settings(BaseSettings):
     TRIPO3D_FACE_LIMIT: int = Field(default=20000, ge=100, le=150000)
     TRIPO3D_TEXTURE_ENABLED: bool = True
     TRIPO3D_PBR_ENABLED: bool = True
-    TRIPO3D_TEXTURE_QUALITY: str = "standard"
+    # P1 supports the extreme texture tier. Keep the source asset at maximum
+    # fidelity; the WebAR delivery stage can apply deterministic compression
+    # without asking the provider to reconstruct lost surface detail later.
+    TRIPO3D_TEXTURE_QUALITY: str = "extreme"
     TRIPO3D_GEOMETRY_QUALITY: str = "standard"
     TRIPO3D_ENABLE_IMAGE_AUTOFIX: bool = True
+    TRIPO3D_TEXTURE_ALIGNMENT: str = "original_image"
+    TRIPO3D_ORIENTATION: str = "align_image"
+    TRIPO3D_AUTO_SIZE: bool = True
+    # High-quality production capture uses the native positional Tripo
+    # multiview contract. The permissive default keeps legacy/local tests and
+    # explicitly requested single-view previews backwards compatible.
+    REQUIRE_FOUR_VIEWS: bool = False
+    # Provider GLBs already contain view-consistent PBR textures. Replacing
+    # those maps with a tile derived from the front photograph destroys the
+    # multi-view appearance and must be opt-in, not the default.
+    PRESERVE_PROVIDER_PBR: bool = True
     TRIPO3D_POLL_INTERVAL_SECONDS: float = Field(default=2.0, gt=0.0, le=30.0)
     TRIPO3D_MAX_POLL_SECONDS: float = Field(default=180.0, gt=0.0, le=900.0)
     TRIPO3D_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=6)
@@ -343,6 +357,24 @@ class Settings(BaseSettings):
         if normalized not in ("standard", "detailed", "extreme"):
             raise ValueError(
                 "TRIPO3D_TEXTURE_QUALITY must be standard, detailed, or extreme"
+            )
+        return normalized
+
+    @validator("TRIPO3D_TEXTURE_ALIGNMENT")
+    def validate_tripo_texture_alignment(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("original_image", "geometry"):
+            raise ValueError(
+                "TRIPO3D_TEXTURE_ALIGNMENT must be original_image or geometry"
+            )
+        return normalized
+
+    @validator("TRIPO3D_ORIENTATION")
+    def validate_tripo_orientation(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in ("default", "align_image"):
+            raise ValueError(
+                "TRIPO3D_ORIENTATION must be default or align_image"
             )
         return normalized
 

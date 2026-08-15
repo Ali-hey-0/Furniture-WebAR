@@ -87,20 +87,25 @@ export const useConfiguratorStore = create<ConfiguratorState>((set, get) => ({
     set({
       manifest,
       activeZone,
-      zoneMaterials: { ...manifest.zones },
-      zoneColors: Object.fromEntries(
-        zoneNames.map((zoneName) => [zoneName, "#ffffff"])
-      )
+      // Provider-authored embedded PBR is the photoreal source of truth. Maps
+      // enter this collection only after an explicit user override.
+      zoneMaterials:
+        manifest.material_mode === "embedded_pbr"
+          ? {}
+          : { ...manifest.zones },
+      zoneColors: {}
     });
   },
   setActiveZone: (zoneName) => {
-    if (!Object.hasOwn(get().zoneMaterials, zoneName)) {
+    const manifest = get().manifest;
+    if (!manifest || !Object.hasOwn(manifest.zones, zoneName)) {
       throw new Error(`بخش متریال ناشناخته است: ${zoneName}`);
     }
     set({ activeZone: zoneName });
   },
   swapZoneMaterial: (zoneName, maps) => {
-    if (!Object.hasOwn(get().zoneMaterials, zoneName)) {
+    const manifest = get().manifest;
+    if (!manifest || !Object.hasOwn(manifest.zones, zoneName)) {
       throw new Error(`امکان به‌روزرسانی بخش ناشناخته وجود ندارد: ${zoneName}`);
     }
     assertMaterialMaps(maps);
@@ -112,7 +117,8 @@ export const useConfiguratorStore = create<ConfiguratorState>((set, get) => ({
     }));
   },
   setZoneColor: (zoneName, color) => {
-    if (!Object.hasOwn(get().zoneMaterials, zoneName)) {
+    const manifest = get().manifest;
+    if (!manifest || !Object.hasOwn(manifest.zones, zoneName)) {
       throw new Error(`امکان تغییر رنگ بخش ناشناخته وجود ندارد: ${zoneName}`);
     }
     set((state) => ({

@@ -62,7 +62,7 @@ Set `S3_ENDPOINT_URL` to the S3-compatible data-plane endpoint shown by
 Liara, not Liara's account-management OpenAPI URL. The setup script derives
 `S3_ENDPOINT_HOST` from this URL. The OAT profile pins
 `S3_ADDRESSING_STYLE=virtual` and publishes assets at Liara's virtual-host
-URL, for example `https://arcore-assets-test.storage.c2.liara.site`. This is
+URL, for example `https://arcore-asset.storage.c2.liara.site`. This is
 important for WebAR: Scene Viewer and Quick Look may fetch a model without an
 `Origin` header, while the path-style URL can return 404 for that request.
 The template shows

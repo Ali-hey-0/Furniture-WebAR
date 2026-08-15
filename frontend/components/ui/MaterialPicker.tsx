@@ -60,6 +60,7 @@ function displayZoneName(zoneName: string): string {
 }
 
 export function MaterialPicker() {
+  const manifest = useConfiguratorStore((state) => state.manifest);
   const activeZone = useConfiguratorStore((state) => state.activeZone);
   const zoneMaterials = useConfiguratorStore((state) => state.zoneMaterials);
   const zoneColors = useConfiguratorStore((state) => state.zoneColors);
@@ -68,7 +69,7 @@ export function MaterialPicker() {
     (state) => state.swapZoneMaterial
   );
   const setZoneColor = useConfiguratorStore((state) => state.setZoneColor);
-  const zoneNames = Object.keys(zoneMaterials);
+  const zoneNames = Object.keys(manifest?.zones ?? {});
 
   if (zoneNames.length === 0) {
     return (

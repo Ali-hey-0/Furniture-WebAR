@@ -1,0 +1,141 @@
+.page {
+  min-height: 100vh;
+  padding: 1rem;
+  color: #f6f1e9;
+  background: #131815;
+  direction: rtl;
+  font-family: Vazirmatn, Tahoma, sans-serif;
+}
+
+.toolbar {
+  display: flex;
+  width: min(100%, 50rem);
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 0 auto 1rem;
+  padding: 0.85rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 1rem;
+  background: #202722;
+}
+
+.toolbar div {
+  display: grid;
+  flex: 1;
+  gap: 0.2rem;
+}
+
+.toolbar span {
+  color: #c8c1b7;
+  font-size: 0.75rem;
+}
+
+.toolbar button,
+.toolbar a {
+  min-height: 2.7rem;
+  padding: 0.55rem 0.9rem;
+  color: #21170e;
+  border: 0;
+  border-radius: 0.75rem;
+  background: #e5b274;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 750;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.toolbar a {
+  display: inline-flex;
+  align-items: center;
+  color: #fff;
+  border: 1px solid rgb(255 255 255 / 18%);
+  background: transparent;
+}
+
+.sheet {
+  box-sizing: border-box;
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto;
+  padding: 7mm;
+  color: #111;
+  background: #fff;
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 35%);
+}
+
+.sheet img {
+  display: block;
+  width: 196mm;
+  height: 196mm;
+  object-fit: contain;
+}
+
+.printNote {
+  display: grid;
+  gap: 2mm;
+  margin-top: 5mm;
+  font-size: 10pt;
+  text-align: center;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+@media (max-width: 840px) {
+  .page {
+    overflow-x: hidden;
+  }
+
+  .toolbar {
+    position: sticky;
+    right: 0;
+    left: 0;
+    flex-wrap: wrap;
+    min-width: min(100%, 22rem);
+  }
+
+  .toolbar div {
+    flex-basis: 100%;
+  }
+
+  .sheet {
+    width: 100%;
+    min-height: auto;
+    padding: clamp(0.45rem, 3vw, 1rem);
+  }
+
+  .sheet img {
+    width: 100%;
+    height: auto;
+  }
+}
+
+@media print {
+  .page {
+    min-height: auto;
+    padding: 0;
+    background: #fff;
+  }
+
+  .toolbar {
+    display: none;
+  }
+
+  .sheet {
+    width: 210mm;
+    height: 297mm;
+    min-height: 0;
+    margin: 0;
+    box-shadow: none;
+    break-after: avoid;
+  }
+
+  .sheet img {
+    width: 196mm;
+    height: 196mm;
+  }
+}

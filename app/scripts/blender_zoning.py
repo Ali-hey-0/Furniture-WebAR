@@ -433,6 +433,45 @@ def _smart_uv_unwrap(mesh_object: Any) -> None:
         )
 
 
+def _has_meaningful_uv_mapping(mesh_object: Any) -> bool:
+    """Return whether imported provider UVs can be preserved safely.
+
+    Re-projecting a textured Tripo/Meshy mesh invalidates the relationship
+    between its baked multi-view images and the surface. Bisect/decimation
+    preserve loop UV data, so only genuinely missing or collapsed UV layers
+    should enter Smart UV Project.
+    """
+
+    uv_layers = mesh_object.data.uv_layers
+    if len(uv_layers) == 0 or uv_layers.active is None:
+        return False
+    coordinates = [loop.uv for loop in uv_layers.active.data]
+    if len(coordinates) < 3:
+        return False
+    minimum_u = min(float(coordinate.x) for coordinate in coordinates)
+    maximum_u = max(float(coordinate.x) for coordinate in coordinates)
+    minimum_v = min(float(coordinate.y) for coordinate in coordinates)
+    maximum_v = max(float(coordinate.y) for coordinate in coordinates)
+    return (
+        maximum_u - minimum_u > GEOMETRY_EPSILON
+        or maximum_v - minimum_v > GEOMETRY_EPSILON
+    )
+
+
+def _ensure_uv_mapping(mesh_object: Any) -> None:
+    if _has_meaningful_uv_mapping(mesh_object):
+        LOGGER.info(
+            "Preserving provider UV mapping for baked PBR fidelity",
+            extra={
+                "event": "blender_provider_uv_preserved",
+                "object_name": mesh_object.name,
+                "uv_layer_count": len(mesh_object.data.uv_layers),
+            },
+        )
+        return
+    _smart_uv_unwrap(mesh_object)
+
+
 def _export_glb(output_path: Path, zone_objects: Sequence[Any]) -> None:
     bpy.ops.object.select_all(action="DESELECT")
     for zone_object in zone_objects:
@@ -488,7 +527,7 @@ def process_glb(
     _normalize_zones(zones)
     _decimate_zones(zones, target_triangles)
     for zone_object in zones:
-        _smart_uv_unwrap(zone_object)
+        _ensure_uv_mapping(zone_object)
     _export_glb(resolved_output, zones)
 
     LOGGER.info(

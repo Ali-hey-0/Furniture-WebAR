@@ -87,12 +87,21 @@ def test_production_example_targets_the_new_liara_bucket() -> None:
         encoding="utf-8"
     )
 
-    assert "S3_BUCKET_NAME=arcore-assets-test" in example
+    assert "S3_BUCKET_NAME=arcore-asset" in example
     assert (
-        "PUBLIC_CDN_URL=https://arcore-assets-test.storage.c2.liara.site"
+        "PUBLIC_CDN_URL=https://arcore-asset.storage.c2.liara.site"
     ) in example
     assert "S3_ACCESS_KEY=CHANGE_ME" in example
     assert "S3_SECRET_KEY=CHANGE_ME" in example
+
+
+def test_production_compose_does_not_disable_geometry_fallback() -> None:
+    compose = (PROJECT_ROOT / "docker-compose.prod.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "FALLBACK_TO_MOCK: ${FALLBACK_TO_MOCK:-true}" in compose
+    assert 'FALLBACK_TO_MOCK: "false"' not in compose
 
 
 def test_liara_bucket_cors_is_probed_as_a_browser_request() -> None:

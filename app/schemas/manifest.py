@@ -89,6 +89,7 @@ class ConfiguratorManifest(BaseModel):
     usdz_url: Optional[str] = None
     dimensions: PhysicalDimensions
     geometry_provenance: Optional[GeometryProvenance] = None
+    material_mode: Literal["embedded_pbr", "external_maps"] = "external_maps"
     zones: Dict[str, MaterialConfig] = Field(min_length=1)
     payload_size_mb: float = Field(ge=0.0)
     qa_passed: bool

@@ -879,6 +879,22 @@ async def process_pipeline(
                     "four multiview images are required in front/left/back/right order"
                 )
         if (
+            settings.REQUIRE_FOUR_VIEWS
+            and uploaded_video is None
+            and (
+                len(uploaded_images) != len(TRIPO_VIEW_ORDER)
+                or parsed_view_order is None
+            )
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=_error_detail(
+                    GeometryErrorCode.INVALID_IMAGE,
+                    "high-quality generation requires four labelled images "
+                    "in front/left/back/right order",
+                ),
+            )
+        if (
             settings.REQUIRE_OPERATOR_DIMENSIONS
             and parsed_operator_dimensions is None
         ):
@@ -913,6 +929,15 @@ async def process_pipeline(
                     )
                 )
                 source_images.extend(video_frames)
+            if settings.REQUIRE_FOUR_VIEWS:
+                if len(source_images) < len(TRIPO_VIEW_ORDER):
+                    raise MediaProcessingError(
+                        "high-quality generation requires four usable views"
+                    )
+                # The native provider contract has exactly four positional
+                # slots. Do not send an atlas or silently fall back to the
+                # first photograph in production quality mode.
+                source_images = source_images[: len(TRIPO_VIEW_ORDER)]
             if len(source_images) > settings.MAX_INPUT_VIEWS:
                 source_images = source_images[: settings.MAX_INPUT_VIEWS]
                 LOGGER.info(

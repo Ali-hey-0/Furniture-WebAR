@@ -579,6 +579,45 @@ class PipelineOrchestrator:
             if zone_name in names
         ] or ["zone_body"]
 
+    @staticmethod
+    def _has_embedded_pbr_textures(glb_bytes: bytes) -> bool:
+        """Detect a usable provider-authored texture graph in a GLB.
+
+        The test is deliberately structural: provenance alone is not enough
+        because a provider may return an untextured rescue asset. A base-color
+        image plus a normal or metallic/roughness texture is sufficient to
+        preserve the embedded material as the initial configurator look.
+        """
+
+        if len(glb_bytes) < 20 or glb_bytes[:4] != b"glTF":
+            return False
+        json_length, json_type = struct.unpack_from("<II", glb_bytes, 12)
+        if json_type != 0x4E4F534A:
+            return False
+        try:
+            document = json.loads(
+                glb_bytes[20 : 20 + json_length]
+                .rstrip(b" \t\r\n\x00")
+                .decode("utf-8")
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not document.get("images") or not document.get("textures"):
+            return False
+        for material in document.get("materials", []):
+            if not isinstance(material, dict):
+                continue
+            pbr = material.get("pbrMetallicRoughness")
+            if not isinstance(pbr, dict) or "baseColorTexture" not in pbr:
+                continue
+            if (
+                "metallicRoughnessTexture" in pbr
+                or "normalTexture" in material
+                or "occlusionTexture" in material
+            ):
+                return True
+        return False
+
     async def _upload_assets(
         self,
         model_id: str,
@@ -949,30 +988,65 @@ class PipelineOrchestrator:
                         "error_message": str(exc),
                     },
                 )
+        elif (
+            geometry_generation.provider == "tripo3d"
+            and self.settings.TRIPO3D_AUTO_SIZE
+        ):
+            # This is a provider estimate, not a metrology result. Keeping the
+            # source explicit lets the UI/operator distinguish it from exact
+            # operator or planar-marker calibration.
+            metric_scale_source = "provider_auto_size"
 
         zone_names = self._geometry_zone_names(processed_geometry)
+        material_mode = "external_maps"
+        if (
+            self.settings.PRESERVE_PROVIDER_PBR
+            and not geometry_generation.fallback_used
+            and self._has_embedded_pbr_textures(processed_geometry)
+        ):
+            material_mode = "embedded_pbr"
         event_loop = asyncio.get_running_loop()
         report("materials", 62, "extracting PBR material maps")
         source_zone_maps = {}  # type: Dict[str, Dict[str, bytes]]
         try:
-            # PBR extraction is CPU- and memory-intensive at 2K resolution.
-            # Process zones serially so a 2 GB backend container does not
-            # allocate two complete LAB/normal/ORM working sets at once.
             zone_pbr_maps = {}  # type: Dict[str, Dict[str, bytes]]
-            for zone_index, zone_name in enumerate(zone_names):
-                if zone_index:
-                    report(
-                        "materials",
-                        min(75, 62 + int(13 * zone_index / len(zone_names))),
-                        "extracting PBR map for {0}".format(zone_name),
-                    )
-                zone_pbr_maps[zone_name] = await event_loop.run_in_executor(
-                    None,
-                    self._extract_pbr_maps,
-                    source_images[0],
-                    normalized_category,
-                    "legs" if zone_name == "zone_legs" else "body",
+            if material_mode == "embedded_pbr":
+                # A full product photograph is not a tileable material sample.
+                # Keep Tripo's baked multi-view PBR in the GLB and publish tiny
+                # neutral maps only to satisfy the material-override contract.
+                # The viewer will load these maps only after an explicit user
+                # material selection.
+                procedural_maps = self._create_procedural_pbr_maps()
+                zone_pbr_maps = {
+                    zone_name: dict(procedural_maps)
+                    for zone_name in zone_names
+                }
+                LOGGER.info(
+                    "Preserving embedded provider PBR textures",
+                    extra={
+                        "event": "provider_embedded_pbr_preserved",
+                        "provider": geometry_generation.provider,
+                        "zone_names": zone_names,
+                    },
                 )
+            else:
+                # PBR extraction is CPU- and memory-intensive at 2K resolution.
+                # Process zones serially so a 2 GB backend container does not
+                # allocate two complete LAB/normal/ORM working sets at once.
+                for zone_index, zone_name in enumerate(zone_names):
+                    if zone_index:
+                        report(
+                            "materials",
+                            min(75, 62 + int(13 * zone_index / len(zone_names))),
+                            "extracting PBR map for {0}".format(zone_name),
+                        )
+                    zone_pbr_maps[zone_name] = await event_loop.run_in_executor(
+                        None,
+                        self._extract_pbr_maps,
+                        source_images[0],
+                        normalized_category,
+                        "legs" if zone_name == "zone_legs" else "body",
+                    )
             source_zone_maps = zone_pbr_maps
         except Exception as exc:
             LOGGER.exception(
@@ -1147,6 +1221,7 @@ class PipelineOrchestrator:
                 for zone_name in fallback_zone_names
             }
             zone_names = fallback_zone_names
+            material_mode = "external_maps"
             processed_geometry = fallback_geometry
             dimensions = extract_glb_dimensions(processed_geometry)
             metric_scale_source = (
@@ -1321,6 +1396,7 @@ class PipelineOrchestrator:
                 metric_scale_source=metric_scale_source,
                 uniform_scale_factor=uniform_scale_factor,
             ),
+            material_mode=material_mode,
             zones=zone_materials,
             payload_size_mb=round(
                 total_bytes / float(1024 * 1024), 6

@@ -44,6 +44,7 @@ export interface ConfiguratorManifest {
   usdz_url?: string;
   dimensions: ModelDimensions;
   geometry_provenance?: GeometryProvenance;
+  material_mode?: "embedded_pbr" | "external_maps";
   zones: ZoneConfig;
   payload_size_mb: number;
   qa_passed: boolean;

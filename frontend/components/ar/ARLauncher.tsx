@@ -64,7 +64,7 @@ export function buildSceneViewerIntent(
   });
   return (
     `intent://arvr.google.com/scene-viewer/1.0?${query.toString()}` +
-    "#Intent;scheme=https;package=com.google.ar.core;" +
+    "#Intent;scheme=https;package=com.google.android.googlequicksearchbox;" +
     "action=android.intent.action.VIEW;" +
     `S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end;`
   );
@@ -108,23 +108,24 @@ export function ARLauncher({
       }
     };
     return Object.fromEntries(
-      Object.entries(zoneMaterials).flatMap(([zoneName, maps]) => {
+      Object.keys(manifest.zones).flatMap((zoneName) => {
         const override: MaterialBakeOverrides[string] = {};
         const sourceMaps = manifest.zones[zoneName];
+        const maps = zoneMaterials[zoneName];
         const color = zoneColors[zoneName];
         if (color && color.toLowerCase() !== "#ffffff") {
           override.color = color;
         }
         const albedoUrl =
-          !sourceMaps || maps.albedo_url !== sourceMaps.albedo_url
+          maps && (!sourceMaps || maps.albedo_url !== sourceMaps.albedo_url)
             ? asHttpUrl(maps.albedo_url)
             : null;
         const normalUrl =
-          !sourceMaps || maps.normal_url !== sourceMaps.normal_url
+          maps && (!sourceMaps || maps.normal_url !== sourceMaps.normal_url)
             ? asHttpUrl(maps.normal_url)
             : null;
         const ormUrl =
-          !sourceMaps || maps.orm_url !== sourceMaps.orm_url
+          maps && (!sourceMaps || maps.orm_url !== sourceMaps.orm_url)
             ? asHttpUrl(maps.orm_url)
             : null;
         if (albedoUrl) {
@@ -457,6 +458,10 @@ export function ARLauncher({
             <p>
               این پیوند کوتاه، مدل سه‌بعدی و ابعاد ثبت‌شدهٔ همین محصول را از
               سرور دریافت می‌کند و به حساب کاربری یا نصب برنامه نیاز ندارد.
+            </p>
+            <p className="ar-compatibility-note">
+              در گوشی‌های فاقد ARCore، نمایش سه‌بعدی ۳۶۰ درجه و حالت دوربین
+              مبتنی بر نشانگر در دسترس است.
             </p>
             {mobileManifest.geometry_provenance?.fallback_used ? (
               <p className="ar-fallback-warning" role="status">
