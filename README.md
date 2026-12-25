@@ -1,28 +1,54 @@
-# ARCore Source Code
-
 <div align="center">
 
-**From furniture photos to measurable, customizable 3D products—and augmented reality.**
+# ARCore Source Code
+
+### From furniture photos to measurable, customizable 3D products—and augmented reality.
 
 [![CI](https://github.com/Ali-hey-0/ARCore-Source-Code/actions/workflows/ci.yml/badge.svg)](https://github.com/Ali-hey-0/ARCore-Source-Code/actions/workflows/ci.yml)
+[![Stars](https://img.shields.io/github/stars/Ali-hey-0/ARCore-Source-Code?style=social)](https://github.com/Ali-hey-0/ARCore-Source-Code/stargazers)
 [![Python](https://img.shields.io/badge/Python-3.9-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://docs.docker.com/compose/)
 
-[**Get Started**](#quick-start) · [Features](#features) · [How It Works](#how-it-works) · [API](#api) · [Documentation](#documentation)
+**A complete, self-hostable WebAR pipeline for furniture catalogs.**
+
+<a href="#quick-start">
+  <img src="https://img.shields.io/badge/Get%20Started-Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Get started with Docker">
+</a>
+<a href="#features">
+  <img src="https://img.shields.io/badge/Explore-Features-1F6FEB?style=for-the-badge" alt="Explore features">
+</a>
+<a href="#api">
+  <img src="https://img.shields.io/badge/View-API-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="View API">
+</a>
 
 </div>
 
-> **A complete, self-hostable WebAR pipeline for furniture catalogs:** upload a product image or video, generate and calibrate 3D assets, customize PBR materials, validate scale and quality, then share an AR-ready link.
+> Upload a product photo or video, generate and calibrate a 3D asset, customize PBR materials, validate its quality, and share it on Android or iOS.
 
-## What can you build?
+## 🧭 Navigation
 
-- A 360-degree furniture configurator for ecommerce
-- A 1:1 room-placement experience for Android and iOS
-- A material or finish selector for sofas, chairs, tables, cabinets, and beds
-- A furniture photography-to-3D production pipeline
-- An internal OAT tool for validating real-world dimensions and AR delivery
+| [Get started](#quick-start) | [Features](#features) | [Architecture](#how-it-works) | [API](#api) | [Deployment](#production-deployment) |
+|:---:|:---:|:---:|:---:|:---:|
+| Run locally in minutes | See what you can build | Understand the pipeline | Integrate endpoints | Ship to a server |
+
+## ✨ What can you build?
+
+<table>
+<tr>
+<td width="50%"><b>🛋️ Ecommerce configurator</b><br>Let shoppers rotate a product and compare materials before purchase.</td>
+<td width="50%"><b>📏 True-scale room preview</b><br>Place calibrated furniture in a real room on Android or iOS.</td>
+</tr>
+<tr>
+<td><b>🎨 PBR material studio</b><br>Switch body and leg finishes and bake downloadable assets.</td>
+<td><b>🏭 3D production workflow</b><br>Turn photos or videos into reviewed, measurable catalog assets.</td>
+</tr>
+<tr>
+<td><b>📱 Cross-device delivery</b><br>Use native AR, a 360-degree viewer, or a printed marker fallback.</td>
+<td><b>✅ Physical validation</b><br>Run QA and acceptance tests against real SKU dimensions.</td>
+</tr>
+</table>
 
 ## Why this project?
 
@@ -39,7 +65,7 @@ This repository combines the entire workflow in one platform:
 | Validate | Checks geometry, textures, payload size, dimensions, and asset MIME types |
 | Deliver | Publishes GLB/USDZ assets and an Android, iOS, or marker fallback link |
 
-## Features
+## 🧩 Features
 
 ### 3D reconstruction
 
@@ -81,10 +107,13 @@ This repository combines the entire workflow in one platform:
 
 The platform gracefully falls back instead of falsely claiming that every phone supports native AR.
 
-## How It Works
+## 🔄 How It Works
 
 ```mermaid
 flowchart LR
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a5f
+    classDef process fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     U[Photo / Views / Video] --> F[Next.js Configurator]
     F -->|Upload| A[FastAPI API]
     A --> J[Async job]
@@ -96,6 +125,10 @@ flowchart LR
     Q --> S[Local or S3-compatible storage]
     S --> M[Validated manifest]
     M --> AR[Android / iOS / 360 / Marker]
+
+    class U,F input
+    class A,J,G,C,B,P,Q,S,M process
+    class AR output
 ```
 
 ### Provider chain
@@ -108,7 +141,7 @@ Every manifest identifies the geometry provenance. Provider credentials are neve
 
 > **Fallback geometry is for development and testing.** It is valid and clearly identified as fallback; do not present it as a real-SKU reconstruction.
 
-## Quick Start
+## 🚀 Quick Start
 
 ### 1. Prerequisites
 
@@ -120,6 +153,9 @@ Choose one setup:
 - Optional provider credentials for Tripo3D, Meshy, or Hugging Face
 
 ### 2. Start with Docker
+
+> [!TIP]
+> Docker is the fastest demo path and includes the complete frontend, backend, and gateway. Provider credentials are optional.
 
 ```bash
 cp .env.example .env
@@ -248,7 +284,7 @@ NEXT_PUBLIC_API_URL=https://api.example.com
 
 Native AR and camera features require trusted HTTPS in realistic mobile deployments.
 
-## API
+## 🔌 API
 
 Interactive OpenAPI documentation is available at `/docs`.
 
@@ -318,7 +354,7 @@ npm run build
 
 GitHub Actions verifies Python syntax, Ruff lint, backend tests, strict TypeScript, frontend tests, and a production Next.js build.
 
-## Production deployment
+## 🚢 Production deployment
 
 ```bash
 cp .env.production.example .env.production
@@ -388,7 +424,7 @@ This is a strong MVP and research platform, not a measurement-certified producti
 - [Persian photography protocol](docs/OAT_PHOTOGRAPHY_PROTOCOL_FA.md)
 - [Implementation and scale report](report.md)
 
-## Contributing
+## 🤝 Contributing
 
 Contributions are welcome. Good starting areas:
 
@@ -409,7 +445,7 @@ Before submitting a pull request:
 4. Run the relevant CI commands locally.
 5. Never commit API keys or storage credentials.
 
-## Security
+## 🔐 Security
 
 Do not publish `.env`, `.env.production`, access keys, provider tokens, or worker secrets. Keep provider, asset-storage, and worker credentials server-side.
 
